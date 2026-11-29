@@ -142,7 +142,90 @@
 
 ---
 
-## 4. 仓库目录规划
+## 4. v1.0 双仓像素园区扩展规格（一日主路径 + 邻仓博弈 + 28 天双季评估）
+
+> 本节定义以「一日四时段像素园区经营 + 邻仓互动」为核心主路径的扩展规格。第 3 节全部单仓规则（6 SKU、24 格三区货架、Return Routing 步数搬运费、FIFO 审计、自由市场出货与 `createInitialState`）保持 100% 兼容并直接复用；双仓园区模式通过 `createParkState(seed, options)` 启用，在 `GameState` 顶层挂载可选字段 `park?: ParkState`，并初始化 `warehouses.player` 与 `warehouses['rival-b']`。
+
+### 4.1 经济与叉车运力耦合口径（方案 B1）
+
+- **纯进销差价**：取消人为固定补贴，收入全部来自老客户订单货款、中标急单货款与自由市场出货。
+- **叉车车队与运力格**：
+  - A 仓与 B 仓各自备 **`2` 台叉车**，每台叉车每日提供 **`2` 格班次运力**（自备满额 **`4` 格**）。
+  - 单张订单运力格规则 `calculateOrderWorkload(items, isRush)`：
+    - 满足以下任一条件为 **`2` 格**：① 属于公告板急单（`isRush === true`）；② 包含重型商品（`oil` 或 `appliance`）；③ 订单品项行数 `>= 3`；④ 订单总件数 `>= 10`；
+    - 其余常规轻小单为 **`1` 格**。
+  - 自由市场出售（`SELL_TO_MARKET`）走买方自提通道，仅按第 3.2 节结算拣货步数费，不消耗发运叉车运力格。
+  - **设备安全硬约束**：发运订单前严格校验 `fleet.usedWorkloadSlots + workload <= availableCapacitySlots`，其中可用总运力 `availableCapacitySlots = (ownedCount - lentToNeighbor + publicRented + borrowedFromNeighbor) * 2`；运力不足硬拒绝，返回 `ERR_INSUFFICIENT_CAPACITY`（严禁超载硬发）。
+- **三元互斥费率**（与教材第 7 章临界分位 $q^* = 0.625$ 严格同构）：
+  - 自备作业费 $C_1 = 50$ 元/台·天；
+  - 自备闲置费 $C_2 = 30$ 元/台·天（与作业互斥取一；借给邻居的自备车按作业车计费 `50` 元，租金归己方）；
+  - 门口公共外租保底费 $C_3 = 100$ 元/台·天（每租 1 台立增 `2` 格当日运力）；
+  - 当日自备作业台数 = `min(ownedCount - lentToNeighbor, ceil(usedWorkloadSlots / 2) - publicRented - borrowedFromNeighbor)` 的非负截断值 + `lentToNeighbor`（即先消耗自备未借出车，再耗外租/借入车；具体结算为：`ownNeeded = max(0, ceil(usedWorkloadSlots / 2) - publicRented - borrowedFromNeighbor)`，但不得超过 `availableOwn = ownedCount - lentToNeighbor`；`workingOwned = min(availableOwn, ownNeeded) + lentToNeighbor`，`idleOwned = ownedCount - workingOwned`）。
+  - 借车合作剩余区间：`[C1 - C2, C3] = [20, 100]` 元，单台合作剩余 `80` 元。
+
+### 4.2 园区订单批量与周内波峰
+
+- 园区模式初始现金：`2000` 元（A、B 仓初始货位与底货均适配日常周转，保证第 1 天即存在收货、理货、老单与急单空间）。
+- 园区老单批量贴近 24 格货架自然容量：轻货（`drink`/`snack`/`milk`/`cherry`）每行 `4~8` 件，重货（`oil`/`appliance`）每行 `2~4` 件；第 1~7 天当日到期单不含 `appliance`。
+- **周内波峰**：按 7 天为一周，周六、周日（`day % 7 === 6 || day % 7 === 0`）为周末高峰：老单生成数量由平时 `2~3` 单提升至 `3~4` 单，且急单规模与双格大单占比抬升。
+- **每日急单（公告板）**：每天生成 `1` 张当日到期急单（`workloadSlots = 2`，1~2 种 SKU），客户封顶价 `ceilingPrice = Math.round(sum(qty * baseOrderPrice) * 1.28) + 60`（溢价覆盖急单运力与毛利空间）。
+
+### 4.3 一日四时段状态机与两道硬闸门
+
+每日依次流转 4 个阶段（`park.phase`）：
+
+1. **`morning`（早间：收货摆架、看老单、看隔壁）**
+   - 可执行 `PUTAWAY`、`QUICK_PUTAWAY`（一键按匹配区优先近月台自动上架，逐批复走 `putaway` 同口径计费与事件）、`SELL_TO_MARKET`；
+   - 玩家走去公告板发起 `ENTER_BIDDING` 进入 `bidding`（或直接提交 `SUBMIT_RUSH_BID`）。
+2. **`bidding`（上午：急单拆项自算暗标 — 硬闸门 1）**
+   - 公告板仅展示货品清单、运力格数与客户封顶价，**不提供系统参考成本**；
+   - 玩家提交 `SUBMIT_RUSH_BID`：选择放弃 `{ pass: true }`，或自行核算并拆项填报 `{ pass: false, goodsBid, serviceBid }`（均为非负整数，总报价 `totalBid = goodsBid + serviceBid` 须满足 `1 <= totalBid <= ceilingPrice`，否则返回 `ERR_BID_INVALID`）；
+   - B 仓 AI 同步给出确定性密封报价（或放弃）；双方报价有效时 **总价低者得**，平价时按确定性规则（历史履约率高者胜，相同则由 `rngState` 裁定）；
+   - 中标方的 `orders` 立即追加该急单（单价折算使整单营收精确等于中标 `totalBid`），随后自动切入 `dispatch`，并判定 B 仓今日是否缺车/缺货从而挂出 `neighbor.activeRequest`。
+3. **`dispatch`（白天：手动配货派车 + 外租亭保底 / 敲 B 仓窗双向协商）**
+   - 可执行 `PUTAWAY`、`QUICK_PUTAWAY`、`FULFILL_ORDER`（默认手动点格配货，前端提供只读 `recommendFifoPicks` 可选高亮开关）、`BUY_SPOT`（门口现货）、`SELL_TO_MARKET`（门口自由市集）、`RENT_PUBLIC_FORKLIFT`（门口保底 ¥100 租 1 台车）、`NEGOTIATE_NEIGHBOR`、`RESPOND_NEIGHBOR_REQUEST`；
+   - 准备发车收班时触发 `SETTLE_EVENING`（**硬闸门 2**）。
+4. **`evening`（晚上：傍晚发车结账弹流水 → 晚间提前订货 → 打烊进次日）**
+   - `SETTLE_EVENING` 执行当日最终营业结算（A/B 双仓当日到期未发订单违约、双方叉车作业/闲置费、房租与货架运维费、月台滞留费、保质期衰减报废，生成完整 `ParkDayLedger` 与 `DaySummary`，B 仓执行当日履约与自动运营），进入 `evening` 晚间订货窗口；
+   - `evening` 阶段可按明日行情执行 `BUY_STANDARD`（1~7 天提前期采购，扣减结账后可用现金并记入次日/晚间备货记录），完成后提交 `SLEEP_NEXT_DAY` 进入 `day + 1` 早间（早班到货入 `staging`，生成新行情、周内订单与急单，重置每日叉车与谈判计数）。
+
+### 4.4 B 仓（AI 邻居）可观测边界、3 种性格与双向协商
+
+- **矮围栏肉眼可见信息 `getNeighborObservation(state)`**（人–机同构观测，严禁暴露现金/底牌）：
+  - `idleForklifts`: 当前停在 B 仓车位的闲置叉车数（`0 | 1 | 2`）；
+  - `rackFill`: `{ ambient, chilled, heavy }` 各区已占格数/总格数与是否存在剩余 1 天临期鲜货；
+  - `mood`: `'friendly' | 'neutral' | 'cold'`（由 `trust` 映射）；
+  - `activeRequest`: B 仓是否挂出缺车或某 SKU 缺货求援气泡（仅暴露需求类型与数量，不暴露 B 仓现金）。
+- **三种可复现性格**（`NeighborPersonality`）：
+  1. `rational`（老陈 · 只算自家账型）：`trust` 权重 0，交易期望拿走约 65% 合作剩余（借车底价约 `72` 元，还价约 `78` 元）；
+  2. `reciprocal`（林叔 · 重人情记仇型）：维护跨日信任分 `trust ∈ [-100, +100]`。昨日合作公道或主动相助 `+18~+25`（熟人借车可低至 `42~52` 元）；昨日趁火打劫狠宰（要价超过可接受区间 80%）`-35`（抬价至 `82~92` 元，`trust <= -40` 直接拒绝借车/卖货，需玩家主动让利修复）；
+  3. `opportunistic`（周老板 · 精明趁火打劫型）：平时报价中等（借车约 `60` 元），一旦观测到 A 仓当日缺车压力大（如刚中标急单且剩余老单总运力超自备 4 格），立刻抬价至约 `84~92` 元卡在门口外租 `100` 元下方。
+- **双向协商 4 类动作（每项每日最多 2 轮报价，2 轮未成即关闭该项谈判）**：
+  - `borrow_forklift`：向 B 仓借 1 台闲车（要求 B 仓确实有闲置自备车，否则返回 `ERR_NEIGHBOR_NO_FORKLIFT`）；
+  - `buy_stock`：向 B 仓买指定 SKU 余货（不可动用 B 仓今日履约保留量，货物直接进入 A 仓 `staging`，否则返回 `ERR_NEIGHBOR_NO_STOCK`）；
+  - `sell_expiring`：将 A 仓货架上 `remainingDays === 1` 的临期鲜货匀给 B 仓（非临期返回 `ERR_NOT_EXPIRING`，B 仓仅在当日有可用需求或折价空间时接手）；
+  - `RESPOND_NEIGHBOR_REQUEST`：回应 B 仓主动求助（借出己方 1 台闲车或从己方指定货位卖余货给 B 仓），由玩家开价，直接影响成交与次日 `trust`。
+
+### 4.5 无限连续经营与 28 天双季滚动五维课程评分
+
+- 游戏支持无限连续经营，每 **14 天（1 季）** 在办公桌产出阶段体检报告，每满 **28 天（2 季）** 输出完整**五维课程成绩单 `PerformanceReport`**（后续可每 14 天滚动重评最近 28 天，或导出完整实验日志 JSON）。
+- **期末净资产（杜绝期末清仓刷分）**：
+  `netWorth = cash + round(sum(healthyShelfUnits * unitCost * 0.85) + sum(expiring1DayUnits * unitCost * 0.30) + sum(inTransitCost * 0.95))`（月台滞留货不计残值）。
+- **五维加权总分（满分 100）**：
+  1. **净资产盈利（35%）**：`(期末净资产 - 期初净资产) / 期初净资产` 映射至 0–100，并附带同 Seed 基准 AI（`runBaselineAgent`）相对比值；
+  2. **履约与服务水平（20%）**：按期完成订单数 / 到期总订单数（含老单与中标急单）；
+  3. **储位规划与作业效率（15%）**：综合单件平均搬运步数与 FIFO/FEFO 合规率；
+  4. **库存控制与安全养护（15%）**：综合过期损耗率、月台通道滞留次数、温控错放违规与应急现买依赖度；
+  5. **运力调度与多仓协同（15%）**：综合叉车有效利用率与跨仓协作相对门口保底通道省下的合作留存利润。
+
+### 4.6 表现层安全规范与北京时间昼夜光影（仅限 `apps/web`）
+
+- 园区像素场景强制满足物流安全视觉规范：库内人车分流（办公隔离与防撞柱、白色人行道、黄虚线叉车区、`5 km/h` 限速牌）、消防与疏散（干粉灭火器、消火栓、`EXIT` 绿灯）、月台装卸坡道净空 + 旁侧独立托盘暂存区 + 卡车端正倒泊配防溜车轮挡、货架墙距线 + 重型立柱护脚 + 冷库温显（`2°C / 60%`）与透明冷帘、院内步行区与底部卡车路物理隔离（护栏/道闸/斑马线）且 B 仓协商窗位于院内纵向矮围栏左侧。
+- 昼夜色彩由前端读取**北京时间（UTC+8 / `Asia/Shanghai`）**实时切换：`06:00–17:59` 呈白昼效果，`18:00–05:59` 呈黑夜效果（夜幕遮罩 + 暖黄办公台灯/吊灯/外租亭暖光/冷库冷光/绿色 `EXIT` 应急自发光）。
+
+---
+
+## 5. 仓库目录规划
 
 ```text
 E:\学校\毕设\Store\storage
