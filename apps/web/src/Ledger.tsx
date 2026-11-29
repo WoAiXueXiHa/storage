@@ -1,10 +1,22 @@
-import { SKUS, type DaySummary, type InventoryBatch } from '@storage/game-core';
+import { useMemo } from 'react';
+import {
+  createParkState,
+  dispatchAction,
+  SKUS,
+  type GameState,
+  type ActionResult,
+  type GameAction,
+  type ParkDayLedger,
+  type NeighborHelpRequest,
+  type PerformanceReport,
+} from '@storage/game-core';
+import type { ParkGame } from './parkUi';
 import { money } from './ui';
 
 const percent = (n: number) =>
   n.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
-const amounts = {
-  revenue: '营业收入',
+const summaryFields = {
+  revenue: '营业收入合计',
   purchaseSpend: '采购支出',
   putawayFees: '上架费',
   pickingFees: '拣货费',
@@ -14,98 +26,187 @@ const amounts = {
   stagingFees: '月台滞留费',
   penalties: '订单违约金',
 } as const;
+const parkFields = {
+  workFees: '自备车作业费',
+  idleFees: '自备车闲置费',
+  publicRentalFees: '公共外租费',
+  rentIncome: '借出叉车租金收入',
+  neighborRentSpend: '借入叉车租金支出',
+  spotSpend: '其中应急现货支出',
+  eveningPurchaseSpend: '其中晚间订货支出',
+  cooperationSavings: '协作节省',
+} as const;
+
+function trade(action: GameAction, request: NeighborHelpRequest | null, price: number) {
+  if (action.type === 'NEGOTIATE_NEIGHBOR') {
+    const p = action.payload;
+    if (p.topic === 'borrow_forklift') return '向邻仓借车 · ' + money(price);
+    return (
+      (p.topic === 'buy_stock' ? '购入 ' + SKUS[p.skuId].name : '匀出鲜货 ' + p.slotId) +
+      ' × ' +
+      p.quantity +
+      ' · 单价 ' +
+      money(price)
+    );
+  }
+  if (request?.topic === 'buy_stock')
+    return (
+      '向邻仓供货 ' +
+      SKUS[request.skuId].name +
+      ' × ' +
+      request.quantity +
+      ' · 总价 ' +
+      money(price)
+    );
+  return '向邻仓借出叉车 · ' + money(price);
+}
+export interface Transaction {
+  channel: '老单' | '急单' | '自由市场' | '邻仓往来';
+  detail: string;
+}
+export function transactionRows(
+  action: GameAction,
+  result: Extract<ActionResult, { ok: true }>,
+  request: NeighborHelpRequest | null,
+) {
+  const rows: Transaction[] = [];
+  for (const event of result.events) {
+    if (event.type === 'ORDER_FULFILLED')
+      rows.push({
+        channel: event.orderId.startsWith('rush-') ? '急单' : '老单',
+        detail: event.orderId + ' · 收入 ' + money(event.revenue),
+      });
+    if (event.type === 'MARKET_SALE')
+      rows.push({ channel: '自由市场', detail: '买方自提 · 收入 ' + money(event.revenue) });
+  }
+  for (const event of result.parkEvents || []) {
+    if (event.type === 'NEIGHBOR_DEAL')
+      rows.push({ channel: '邻仓往来', detail: trade(action, request, event.price) });
+  }
+  return rows;
+}
+// 存档保存命令而非事件。查看历史时从同种子重放，按原成交事件列账。
+export function useTransactions(state: ParkGame) {
+  return useMemo(() => {
+    const days = new Map<number, Transaction[]>();
+    let current: GameState = createParkState(state.park.seed, {
+      personality: state.park.neighbor.personality,
+    });
+    for (const { action, day } of state.actionLog) {
+      const result = dispatchAction(current, action);
+      if (!result.ok) throw new Error(result.error.code + ' · ' + result.error.message);
+      const rows = transactionRows(action, result, current.park!.neighbor.activeRequest);
+      if (rows.length) {
+        const list = days.get(day);
+        if (list) list.push(...rows);
+        else days.set(day, rows);
+      }
+      current = result.nextState;
+    }
+    return days;
+  }, [state]);
+}
 export function Bill({
-  summary: s,
-  arrivals,
+  ledger: l,
+  transactions,
 }: {
-  summary: DaySummary;
-  arrivals?: InventoryBatch[];
+  ledger: ParkDayLedger;
+  transactions?: Transaction[];
 }) {
+  const s = l.summary;
   return (
-    <div className="bill">
+    <article className="bill">
       <div className="bill-total">
-        <span>第 {s.day} 天 · 期末现金</span>
+        <span>第 {l.day} 天 · 期末现金</span>
         <strong>{money(s.closingCash)}</strong>
       </div>
+      <h3>成交明细</h3>
+      {(['老单', '急单', '自由市场', '邻仓往来'] as const).map((channel) => {
+        const rows = transactions?.filter((r) => r.channel === channel);
+        return (
+          <div className="ledger-row" key={channel}>
+            <b>{channel}</b>
+            <span>
+              {rows?.length ? rows.map((r, i) => <span key={i}>{r.detail}</span>) : '无成交'}
+            </span>
+          </div>
+        );
+      })}
       <dl>
-        {(Object.keys(amounts) as (keyof typeof amounts)[]).map((key) => (
-          <div key={key}>
-            <dt>{amounts[key]}</dt>
-            <dd>
-              {key === 'revenue' ? '+' : '−'}
-              {money(s[key])}
-            </dd>
+        {Object.entries(summaryFields).map(([k, label]) => (
+          <div key={k}>
+            <dt>{label}</dt>
+            <dd>{money(s[k as keyof typeof summaryFields])}</dd>
+          </div>
+        ))}
+        {Object.entries(parkFields).map(([k, label]) => (
+          <div key={k}>
+            <dt>{label}</dt>
+            <dd>{money(l[k as keyof typeof parkFields])}</dd>
           </div>
         ))}
         <div>
-          <dt>过期损耗（件数 / 货值）</dt>
+          <dt>过期损耗</dt>
           <dd>
             {s.expiredUnits} 件 / {money(s.expiredValue)}
           </dd>
         </div>
         <div>
-          <dt>行走总步数</dt>
-          <dd>{s.totalSteps} 步</dd>
+          <dt>货位利用率 / 作业里程</dt>
+          <dd>
+            {percent(s.slotUtilization)} / {s.totalSteps} 步
+          </dd>
         </div>
         <div>
-          <dt>FIFO 违规</dt>
-          <dd>{s.fifoViolations} 次</dd>
+          <dt>到期履约</dt>
+          <dd>
+            {l.fulfilledDueOrders} / {l.dueOrders} 单
+          </dd>
         </div>
         <div>
-          <dt>货位利用率</dt>
-          <dd>{percent(s.slotUtilization)}</dd>
+          <dt>安全合规 · 温控错放 / FIFO 提醒 / 月台滞留</dt>
+          <dd>
+            {l.temperatureViolations} 次 / {s.fifoViolations} 次 / {l.stagingBatches} 批
+          </dd>
+        </div>
+        <div>
+          <dt>期末净资产</dt>
+          <dd>{money(l.netWorth)}</dd>
         </div>
       </dl>
-      {arrivals && (
-        <>
-          <h3>次日到货清单</h3>
-          {arrivals.length ? (
-            <ul className="lines">
-              {arrivals.map((b) => (
-                <li key={b.batchId}>
-                  {SKUS[b.skuId].name} × {b.quantity}
-                  <small>{b.batchId}</small>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="empty-note">次日无采购到货。</p>
-          )}
-        </>
-      )}
-    </div>
+    </article>
   );
 }
-export function History({ summaries }: { summaries: DaySummary[] }) {
-  if (!summaries.length) return <p className="empty-note">第一张账单会在日终结算后生成。</p>;
+export function Report({ report: r }: { report: PerformanceReport }) {
+  const labels = {
+    profitability: '净资产盈利 35%',
+    service: '履约服务 20%',
+    efficiency: '储位效率 15%',
+    inventory: '库存养护 15%',
+    coordination: '运力协同 15%',
+  };
   return (
-    <>
-      <table className="history">
-        <thead>
-          <tr>
-            <th>营业日</th>
-            <th>营收</th>
-            <th>步数</th>
-            <th>期末现金</th>
-          </tr>
-        </thead>
-        <tbody>
-          {summaries.map((s) => (
-            <tr key={s.day}>
-              <td>第 {s.day} 天</td>
-              <td>{money(s.revenue)}</td>
-              <td>{s.totalSteps}</td>
-              <td>{money(s.closingCash)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {summaries.map((s) => (
-        <details key={s.day}>
-          <summary>第 {s.day} 天收支明细</summary>
-          <Bill summary={s} />
-        </details>
-      ))}
-    </>
+    <section className="ticket">
+      <h3>
+        第 {r.fromDay}–{r.throughDay} 天 · 综合 {r.totalScore} 分
+      </h3>
+      <div className="score-grid">
+        {Object.entries(r.scores).map(([k, v]) => (
+          <div key={k}>
+            <small>{labels[k as keyof typeof labels]}</small>
+            <strong>{v}</strong>
+            <meter min="0" max="100" value={v} />
+          </div>
+        ))}
+      </div>
+      <p>
+        期初 {money(r.openingNetWorth)} · 期末 {money(r.closingNetWorth)} · 净资产收益率{' '}
+        {r.netWorthReturn === null ? '—' : percent(r.netWorthReturn)}
+      </p>
+      <p>
+        同 Seed 基准 AI {money(r.baselineNetWorth)} · 玩家 / 基准{' '}
+        {r.relativeToBaseline === null ? '—' : percent(r.relativeToBaseline)}
+      </p>
+    </section>
   );
 }

@@ -1,540 +1,989 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  LAYOUT,
-  SKUS,
-  createInitialState,
+  createParkState,
   dispatchAction,
-  dailySpend,
+  availableCapacitySlots,
   previewPutaway,
   previewOutbound,
-  type DaySummary,
-  type DomainEvent,
+  recommendFifoPicks,
+  SKUS,
   type GameAction,
-  type InventoryBatch,
-  type PutawayPreview,
+  type ActionResult,
+  type NeighborPersonality,
   type OutboundAction,
+  type PerformanceReport,
   type Pick,
+  type Point,
+  type SkuId,
   type SlotId,
 } from '@storage/game-core';
+import { ParkStorageAdapter, type SaveFileV2 } from './persistence/parkStorageAdapter';
+import { ParkScene } from './scene/ParkScene';
+import { routeToWorldPoints, SLOT_WORLD_MAP, STATIONS, type Station } from './scene/parkWorld';
+import { getBeijingLightingMode } from './scene/beijingLighting';
+import { Dialog, Quantity, money, warningText } from './ui';
 import {
-  LocalStorageAdapter,
-  type SaveFile,
-  type StorageAdapter,
-} from './persistence/storageAdapter';
-import { Art, Dialog, Icon, money, warningText } from './ui';
-import { WorkPanel, type Tab } from './WorkPanel';
-import { Warehouse } from './Warehouse';
-import { Bill, History } from './Ledger';
+  art,
+  phases,
+  phaseTitles,
+  type Act,
+  type ActiveOverlay,
+  type ForkliftMission,
+  type ForkliftStop,
+  type ParkGame,
+} from './parkUi';
+import { DispatchClipboard } from './stations/DispatchClipboard';
+import { OfficeDeskModal } from './stations/OfficeDeskModal';
+import { NeighborModal } from './stations/NeighborModal';
+import { RentalMarketModal } from './stations/RentalMarketModal';
+import { BulletinModal } from './stations/BulletinModal';
+import { SaveControls, downloadJson } from './SaveControls';
 
-const storage: StorageAdapter = new LocalStorageAdapter();
-function newFile(): SaveFile {
-  const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
-  return { formatVersion: 1, seed, state: createInitialState(seed) };
+const storage = new ParkStorageAdapter();
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function newFile(
+  personality: NeighborPersonality = 'reciprocal',
+  seed = crypto.getRandomValues(new Uint32Array(1))[0]!,
+): SaveFileV2 {
+  return { formatVersion: 2, seed, state: createParkState(seed, { personality }) };
 }
-const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
-function exportFile(file: SaveFile) {
-  const url = URL.createObjectURL(
-    new Blob([storage.exportJson(file)], { type: 'application/json' }),
-  );
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `禾仓-第${file.state.day}天-v${file.state.version}.json`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-function ImportFile({ read }: { read: (file: File) => void }) {
-  return (
-    <label className="file-input">
-      选择 JSON 存档
-      <input
-        type="file"
-        accept=".json,application/json"
-        onChange={(e) => {
-          const source = e.currentTarget.files?.[0];
-          if (source) read(source);
-          e.currentTarget.value = '';
-        }}
-      />
-    </label>
-  );
-}
-function describeEvent(event: DomainEvent): string {
-  switch (event.type) {
-    case 'PURCHASE_PLACED':
-      return `已订购 ${SKUS[event.purchase.skuId].name} ×${event.purchase.quantity}，单价 ${money(event.purchase.unitCost)}，第 ${event.purchase.arrivalDay} 天到货`;
-    case 'BATCH_RECEIVED':
-      return `${SKUS[event.batch.skuId].name} ×${event.batch.quantity} 已到月台，单价 ${money(event.batch.unitCost)}`;
-    case 'PUTAWAY_COMPLETED':
-      return `${event.slotId} 已上架 ${event.quantity} 件，往返 ${event.steps} 步，上架费 ${money(event.fee)}`;
-    case 'WARN_CHILLED_MISPLACED':
-    case 'WARN_RACK_COST_SUBOPTIMAL':
-      return warningText[event.type];
-    case 'FIFO_VIOLATION':
-      return `FIFO 提醒：${SKUS[event.skuId].name} 有更早应出库的批次`;
-    case 'ORDER_FULFILLED':
-    case 'MARKET_SALE':
-      return `已出库，收入 ${money(event.revenue)}，拣货 ${event.tripSteps} 步，费用 ${money(event.fee)}`;
-    case 'DAY_ENDED':
-      return `第 ${event.summary.day} 天已结算，期末现金 ${money(event.summary.closingCash)}`;
+
+function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
+  const deal = r.parkEvents?.[0];
+  if (deal) {
+    if (deal.type === 'RUSH_AWARDED')
+      return deal.winner === null
+        ? '已开标 · 本次流标'
+        : (deal.winner === 'player' ? 'A 仓' : 'B 仓') + '中标 · ' + money(deal.totalBid!);
+    return (
+      {
+        NEIGHBOR_COUNTER: '邻仓还价',
+        NEIGHBOR_DEAL: '双方成交',
+        NEIGHBOR_REFUSED: '邻仓协商结束 · 未成交',
+      }[deal.type] +
+      ' · ' +
+      money(deal.price)
+    );
   }
+  const notes = r.events.flatMap((e) => {
+    switch (e.type) {
+      case 'ORDER_FULFILLED':
+      case 'MARKET_SALE':
+        return [
+          '已出库 · 营收 ' +
+            money(e.revenue) +
+            ' · ' +
+            e.tripSteps +
+            ' 步 · 拣货费 ' +
+            money(e.fee),
+        ];
+      case 'WARN_CHILLED_MISPLACED':
+      case 'WARN_RACK_COST_SUBOPTIMAL':
+        return [warningText[e.type]];
+      case 'FIFO_VIOLATION':
+        return ['FIFO 提醒 · ' + SKUS[e.skuId].name];
+      case 'PURCHASE_PLACED':
+        return ['订货成功 · 第 ' + e.purchase.arrivalDay + ' 天到货'];
+      case 'BATCH_RECEIVED':
+        return [SKUS[e.batch.skuId].name + ' × ' + e.batch.quantity + ' 已到月台'];
+      case 'DAY_ENDED':
+        return ['第 ' + e.summary.day + ' 天已结账 · 期末现金 ' + money(e.summary.closingCash)];
+      case 'PUTAWAY_COMPLETED':
+        return action.type === 'QUICK_PUTAWAY'
+          ? []
+          : [e.slotId + ' 已上架 ' + e.quantity + ' 件 · ' + e.steps + ' 步 · ' + money(e.fee)];
+    }
+  });
+  if (action.type === 'QUICK_PUTAWAY')
+    notes.unshift(
+      '快捷理货完成 · ' + r.events.filter((e) => e.type === 'PUTAWAY_COMPLETED').length + ' 格',
+    );
+  if (action.type === 'SLEEP_NEXT_DAY') notes.unshift('第 ' + r.nextState.day + ' 天开工');
+  if (action.type === 'RENT_PUBLIC_FORKLIFT')
+    notes.push('已租入 ' + action.payload.count + ' 台叉车');
+  if (action.type === 'ENTER_BIDDING') notes.push('上午暗标已开始');
+  return [...new Set(notes)].join(' · ');
+}
+
+function buildOutboundStops(
+  tripPath: readonly Point[],
+  picks: readonly Pick[],
+  slots: ParkGame['warehouses']['player']['slots'],
+  popupText: string,
+): ForkliftStop[] {
+  const worldPts = routeToWorldPoints(tripPath);
+  const stops: ForkliftStop[] = [];
+  const pickQueue = picks
+    .map((p) => {
+      const meta = SLOT_WORLD_MAP[p.slotId];
+      const skuId = slots[p.slotId].batch?.skuId;
+      return { pt: meta.aislePoint, skuId };
+    })
+    .filter((x): x is { pt: Point; skuId: SkuId } => !!x.skuId);
+
+  for (let i = 0; i < worldPts.length; i++) {
+    const pt = worldPts[i]!;
+    const matched = pickQueue.find(
+      (q) => Math.abs(q.pt.x - pt.x) < 12 && Math.abs(q.pt.y - pt.y) < 30,
+    );
+    const isLast = i === worldPts.length - 1;
+    stops.push({
+      x: pt.x,
+      y: pt.y,
+      carrySku: isLast ? null : matched?.skuId,
+      popupText: isLast ? popupText : undefined,
+    });
+  }
+  return stops;
 }
 
 export function App() {
-  const [initial, setInitial] = useState<SaveFile | null>(null);
+  const [file, setFile] = useState<SaveFileV2 | null>(null);
   const [problem, setProblem] = useState('');
-  const [saveIssue, setSaveIssue] = useState('');
-  const [replacing, setReplacing] = useState(false);
-  useEffect(() => {
-    async function start() {
-      try {
-        const saved = await storage.load();
-        if (saved) {
-          setInitial(saved);
-          return;
-        }
-        const fresh = newFile();
-        try {
-          await storage.save(fresh);
-        } catch (error) {
-          setSaveIssue('自动存档失败 · ' + errorMessage(error));
-        }
-        setInitial(fresh);
-      } catch (error) {
-        setProblem(errorMessage(error));
-      }
-    }
-    void start();
-  }, []);
-  if (initial) return <Game initial={initial} initialSaveIssue={saveIssue} />;
-  async function recover(source?: File) {
+  const [issue, setIssue] = useState('');
+  const [session, setSession] = useState(0);
+  const [loading, setLoading] = useState(false);
+
+  function persist(f: SaveFileV2) {
     try {
-      if (source) setInitial(await storage.importJson(await source.text()));
+      storage.save(f);
+      setIssue('');
+    } catch (err) {
+      setIssue('自动存档失败 · ' + message(err) + '。可在办公桌导出当前进度。');
+    }
+  }
+
+  useEffect(() => {
+    try {
+      const saved = storage.load();
+      if (saved) setFile(saved);
       else {
         const fresh = newFile();
-        await storage.save(fresh);
-        setInitial(fresh);
+        persist(fresh);
+        setFile(fresh);
       }
-    } catch (error) {
-      setProblem(errorMessage(error));
+    } catch (err) {
+      setProblem(message(err));
     }
-    setReplacing(false);
+  }, []);
+
+  function replace(f: SaveFileV2) {
+    setFile(f);
+    setSession((n) => n + 1);
+    setProblem('');
+    setIssue('');
   }
-  return (
-    <main className="recovery panel">
-      <Art kind="crate" />
-      <h1>禾仓作业所</h1>
-      {problem ? (
-        <>
-          <h2>存档读取失败</h2>
-          <p role="alert">{problem}</p>
-          <ImportFile read={recover} />
-          <button onClick={() => setReplacing(true)}>新开一局</button>
-          {replacing && (
-            <Dialog title="替换本地存档？" close={() => setReplacing(false)}>
-              <p>新仓库将覆盖当前存档。</p>
-              <button onClick={() => recover()}>确认新开一局</button>
-            </Dialog>
-          )}
-        </>
-      ) : (
-        <p>正在读取仓库…</p>
+
+  async function read(source: File) {
+    setLoading(true);
+    try {
+      replace(storage.importJson(await source.text()));
+    } catch (err) {
+      setProblem('导入失败 · ' + message(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function start(p: NeighborPersonality, seed?: number) {
+    const fresh = newFile(p, seed);
+    try {
+      storage.save(fresh);
+      replace(fresh);
+    } catch (err) {
+      setProblem('新建存档失败 · ' + message(err));
+    }
+  }
+
+  const controls = (
+    <fieldset disabled={loading} className="save-controls">
+      {file && (
+        <p>
+          本局 Seed {file.seed} · 第 {file.state.day} 天 · 已记录 {file.state.version} 条命令
+        </p>
       )}
-    </main>
+      <SaveControls
+        read={read}
+        newGame={start}
+        exportSave={
+          file
+            ? () => downloadJson('禾仓-第' + file.state.day + '天.json', storage.exportJson(file))
+            : undefined
+        }
+      />
+      {problem && <p role="alert">{problem}</p>}
+      {loading && <p>正在读取存档…</p>}
+    </fieldset>
+  );
+
+  if (!file) {
+    return (
+      <main className="recovery">
+        <h1>禾仓物流园</h1>
+        {problem ? (
+          <>
+            <h2>存档读取失败</h2>
+            {controls}
+          </>
+        ) : (
+          <p>正在读取园区…</p>
+        )}
+      </main>
+    );
+  }
+
+  return (
+    <Game
+      key={session}
+      file={file}
+      update={(next) => {
+        setFile(next);
+        persist(next);
+      }}
+      issue={issue}
+      controls={controls}
+      loading={loading}
+    />
   );
 }
 
-type Modal = 'bill' | 'history' | 'save' | 'new' | null;
-function Game({ initial, initialSaveIssue }: { initial: SaveFile; initialSaveIssue: string }) {
-  const [file, setFile] = useState(initial);
-  const [tab, setTab] = useState<Tab>('buy');
-  const [batchId, setBatchId] = useState<string | null>(null);
-  const [qty, setQty] = useState(1);
-  const [target, hover] = useState<SlotId | null>(null);
-  const [lastPut, setLastPut] = useState<{ slotId: SlotId; preview: PutawayPreview } | null>(null);
-  const [orderId, setOrderId] = useState<string | null>(null);
+const modalTitles: Record<Exclude<ActiveOverlay, null | 'dispatch' | 'neighbor'>, string> = {
+  bulletin: STATIONS.bulletin.name,
+  rental: STATIONS.rental.name,
+  desk: STATIONS.desk.name,
+  guide: '园区操作说明',
+};
+
+const modalVariants: Record<
+  Exclude<ActiveOverlay, null | 'dispatch' | 'neighbor'>,
+  'wood' | 'cork' | 'ledger'
+> = {
+  bulletin: 'cork',
+  rental: 'wood',
+  desk: 'ledger',
+  guide: 'wood',
+};
+
+function Game({
+  file,
+  update,
+  issue,
+  controls,
+  loading,
+}: {
+  file: SaveFileV2;
+  update: (f: SaveFileV2) => void;
+  issue: string;
+  controls: React.ReactNode;
+  loading: boolean;
+}) {
+  const { state } = file;
+  const { park } = state;
+  const wh = state.warehouses.player!;
+  const fleet = park.fleets.player;
+  const cap = availableCapacitySlots(fleet);
+  const openOrders = useMemo(() => wh.orders.filter((o) => o.status === 'open'), [wh.orders]);
+
+  const [overlay, setOverlay] = useState<ActiveOverlay>(null);
+  const [deskTab, setDeskTab] = useState(0);
+  const [deskVisit, setVisit] = useState(0);
+  const [toast, setToast] = useState({ text: '', bad: false });
+  const [light, setLight] = useState(() => getBeijingLightingMode());
+
+  // 底部热键栏手持货箱状态
+  const [heldBatchId, setHeldBatchId] = useState<string | null>(null);
+  const [heldQty, setHeldQty] = useState(1);
+  const [hoveredSlot, setHoveredSlot] = useState<SlotId | null>(null);
+  const [nearSlotId, setNearSlotId] = useState<SlotId | null>(null);
+
+  // 实景拣货夹板状态
+  const [dispatchMode, setDispatchMode] = useState<'order' | 'market'>('order');
+  const [selectedOrderId, setSelectedOrderId] = useState<string | undefined>(openOrders[0]?.id);
   const [picks, setPicks] = useState<Pick[]>([]);
-  const [modal, setModal] = useState<Modal>(null);
-  const [bill, setBill] = useState<{ summary: DaySummary; arrivals: InventoryBatch[] } | null>(
-    null,
+  const [fifoOn, setFifoOn] = useState(false);
+
+  // 园区行驶叉车动画任务
+  const [missions, setMissions] = useState<ForkliftMission[]>([]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setLight(getBeijingLightingMode()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!toast.text || toast.bad) return;
+    const t = window.setTimeout(() => setToast({ text: '', bad: false }), 5200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // 保证选中的热键栏批次仍存在
+  const heldBatch = useMemo(
+    () => (heldBatchId ? (wh.staging.find((b) => b.batchId === heldBatchId) ?? null) : null),
+    [wh.staging, heldBatchId],
   );
-  const [receipt, setReceipt] = useState({
-    text: '仓库已就绪。选择月台批次上架，或前往作业面板接单。',
-    bad: false,
-  });
-  const [saveIssue, setSaveIssue] = useState(initialSaveIssue);
-  const [dialogError, setDialogError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const lock = useRef(false);
-  const state = file.state,
-    wh = state.warehouses[state.activeWarehouseId]!;
-  const batch = wh.staging.find((b) => b.batchId === batchId);
-  const order = wh.orders.find((o) => o.id === orderId && o.status === 'open');
-  const actionId = `${file.seed}-${state.version + 1}`;
-  const outbound: OutboundAction | null =
-    tab === 'market'
-      ? { type: 'SELL_TO_MARKET', actionId, payload: { picks } }
-      : tab === 'order' && order
-        ? { type: 'FULFILL_ORDER', actionId, payload: { orderId: order.id, picks } }
-        : null;
-  const out = outbound && picks.length ? previewOutbound(state, outbound, 'draft') : null;
-  const put =
-    batch && target
-      ? previewPutaway(state, { batchId: batch.batchId, slotId: target, quantity: qty })
-      : lastPut?.preview;
-  const path = put?.ok ? put.path : out?.ok ? out.tripPath : [];
-  const mode = batch
-    ? '上架模式'
-    : tab === 'market'
-      ? '自由市场出售'
-      : order
-        ? '按单配货'
-        : '货位总览';
-  function switchTab(next: Tab) {
-    setLastPut(null);
-    setTab(next);
-    setOrderId(null);
-    setBatchId(null);
-    setPicks([]);
-    hover(null);
-  }
-  function chooseBatch(b: InventoryBatch) {
-    switchTab('buy');
-    setBatchId(b.batchId);
-    setQty(Math.min(b.quantity, SKUS[b.skuId].slotCapacity));
-  }
-  function openModal(next: Modal) {
-    setDialogError('');
-    setModal(next);
-  }
-  async function exclusive(work: () => Promise<void>) {
-    if (lock.current) return;
-    lock.current = true;
-    setBusy(true);
-    try {
-      await work();
-    } finally {
-      lock.current = false;
-      setBusy(false);
+  useEffect(() => {
+    if (heldBatchId && !heldBatch) {
+      setHeldBatchId(null);
     }
-  }
-  async function persist(next: SaveFile) {
-    try {
-      await storage.save(next);
-      setSaveIssue('');
-    } catch (error) {
-      setSaveIssue('自动存档失败 · ' + errorMessage(error) + '。可导出当前进度。');
-    }
-  }
-  function act(action: GameAction) {
-    void exclusive(async () => {
-      setLastPut(null);
-      const result = dispatchAction(state, action);
-      if (!result.ok) {
-        setReceipt({ text: result.error.code + ' · ' + result.error.message, bad: true });
+  }, [heldBatchId, heldBatch]);
+
+  // 保证选中的出库订单有效
+  const selectedOrder = useMemo(
+    () => openOrders.find((o) => o.id === selectedOrderId) ?? openOrders[0],
+    [openOrders, selectedOrderId],
+  );
+
+  // 数字键 1-6 快捷拿取热键栏货箱，Esc 收起当前手头箱子或夹板
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT')) return;
+
+      if (e.key === 'Escape') {
+        if (overlay === 'dispatch') setOverlay(null);
+        else if (heldBatchId) setHeldBatchId(null);
         return;
       }
-      const next = { ...file, state: result.nextState };
-      setFile(next);
-      setReceipt({ text: result.events.map(describeEvent).join('；'), bad: false });
-      if (action.type === 'PUTAWAY') {
-        const rest = next.state.warehouses[next.state.activeWarehouseId]!.staging.find(
-          (b) => b.batchId === action.payload.batchId,
-        );
-        if (rest) chooseBatch(rest);
-        else {
-          setBatchId(null);
-          hover(null);
+
+      if (overlay === null && e.key >= '1' && e.key <= '6') {
+        const idx = Number(e.key) - 1;
+        const batch = wh.staging[idx];
+        if (!batch) return;
+        e.preventDefault();
+        if (heldBatchId === batch.batchId) {
+          setHeldBatchId(null);
+        } else {
+          setHeldBatchId(batch.batchId);
+          setHeldQty(Math.min(batch.quantity, SKUS[batch.skuId].slotCapacity));
         }
-        // 触屏没有悬停，保留本次实际采用的路线，直到下一次作业。
-        const placed = previewPutaway(state, action.payload);
-        if (placed.ok) setLastPut({ slotId: action.payload.slotId, preview: placed });
       }
-      if (action.type === 'FULFILL_ORDER' || action.type === 'SELL_TO_MARKET') {
-        setPicks([]);
-        setOrderId(null);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [overlay, heldBatchId, wh.staging]);
+
+  const enqueueMission = useCallback((mission: ForkliftMission) => {
+    setMissions((prev) => [...prev.slice(-3), mission]);
+  }, []);
+
+  const finishMission = useCallback((id: string) => {
+    setMissions((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
+  const act: Act = useCallback(
+    (input) => {
+      const action = { ...input, actionId: file.seed + '-' + (state.version + 1) };
+      const result = dispatchAction(state, action);
+      if (!result.ok) {
+        setToast({ text: result.error.code + ' · ' + result.error.message, bad: true });
+        return false;
       }
-      if (action.type === 'END_DAY') {
-        const end = result.events.find((e) => e.type === 'DAY_ENDED')!;
-        setBill({
-          summary: end.summary,
-          arrivals: result.events.flatMap((e) => (e.type === 'BATCH_RECEIVED' ? [e.batch] : [])),
+      const nextState = result.nextState as ParkGame;
+      update({ ...file, state: nextState });
+      setToast({ text: receipt(action, result), bad: false });
+
+      // 若是快捷理货，生成叉车沿过道穿梭动画
+      if (action.type === 'QUICK_PUTAWAY') {
+        const putEvents = result.events.filter((e) => e.type === 'PUTAWAY_COMPLETED');
+        if (putEvents.length > 0) {
+          const stops: ForkliftStop[] = [{ x: 486, y: 404 }];
+          for (const ev of putEvents.slice(0, 4)) {
+            if (ev.type !== 'PUTAWAY_COMPLETED') continue;
+            const meta = SLOT_WORLD_MAP[ev.slotId];
+            const placedSku = nextState.warehouses.player?.slots[ev.slotId].batch?.skuId;
+            stops.push({ x: meta.aislePoint.x, y: 294, carrySku: placedSku ?? null });
+            stops.push({
+              x: meta.aislePoint.x,
+              y: meta.aislePoint.y,
+              carrySku: null,
+              popupText: `+${ev.quantity} ${ev.slotId}`,
+            });
+            stops.push({ x: meta.aislePoint.x, y: 294 });
+          }
+          stops.push({ x: 392, y: 288, carrySku: null });
+          enqueueMission({
+            id: 'quick-' + Date.now(),
+            sprite: 'forklift',
+            stops,
+            speed: 280,
+          });
+        }
+      }
+
+      // 若邻仓借车成交，B 仓叉车驰援进场
+      if (
+        (action.type === 'NEGOTIATE_NEIGHBOR' || action.type === 'RESPOND_NEIGHBOR_REQUEST') &&
+        result.parkEvents?.some((ev) => ev.type === 'NEIGHBOR_DEAL') &&
+        nextState.park.fleets.player.borrowedFromNeighbor > fleet.borrowedFromNeighbor
+      ) {
+        enqueueMission({
+          id: 'borrow-' + Date.now(),
+          sprite: 'forklift-neighbor',
+          stops: [
+            { x: 1194, y: 310, popupText: 'B 仓叉车驰援!' },
+            { x: 1160, y: 556 },
+            { x: 706, y: 556 },
+            { x: 706, y: 334 },
+            { x: 520, y: 312 },
+            { x: 468, y: 292 },
+          ],
+          speed: 260,
         });
-        switchTab('buy');
-        openModal('bill');
       }
-      await persist(next);
-    });
+
+      if (action.type === 'SLEEP_NEXT_DAY') {
+        setOverlay(null);
+        setHeldBatchId(null);
+        setPicks([]);
+      }
+      return true;
+    },
+    [file, state, update, fleet.borrowedFromNeighbor, enqueueMission],
+  );
+
+  const openStation = useCallback(
+    (id: Station) => {
+      if (id === 'shelf') {
+        if (park.phase === 'dispatch') {
+          setHeldBatchId(null);
+          setDispatchMode('order');
+          setPicks([]);
+          setOverlay('dispatch');
+        } else if (wh.staging.length > 0) {
+          const first = wh.staging[0]!;
+          setHeldBatchId(first.batchId);
+          setHeldQty(Math.min(first.quantity, SKUS[first.skuId].slotCapacity));
+          setOverlay(null);
+          setToast({
+            text: `已抱起 ${SKUS[first.skuId].name}，点击高亮货格或走近按 E 上架`,
+            bad: false,
+          });
+        } else {
+          setToast({
+            text:
+              park.phase === 'bidding'
+                ? '上午暗标阶段，请先前往院子公告板投出或放弃暗标'
+                : '月台暂存区已清空，请查看今日待办继续推进阶段',
+            bad: false,
+          });
+        }
+        return;
+      }
+      setDeskTab(0);
+      setHeldBatchId(null);
+      setOverlay(id);
+    },
+    [park.phase, wh.staging],
+  );
+
+  const closeOverlay = () => {
+    if (!loading) setOverlay(null);
+  };
+
+  function openDesk(tab: number) {
+    setDeskTab(tab);
+    setVisit((n) => n + 1);
+    setHeldBatchId(null);
+    setOverlay('desk');
   }
-  function chooseSlot(slotId: SlotId) {
-    setLastPut(null);
-    hover(slotId);
-    if (batch) {
-      act({
-        type: 'PUTAWAY',
-        actionId,
-        payload: { batchId: batch.batchId, slotId, quantity: qty },
+
+  function toggleHoldBatch(batchIndex: number) {
+    const b = wh.staging[batchIndex];
+    if (!b) return;
+    if (heldBatchId === b.batchId) {
+      setHeldBatchId(null);
+    } else {
+      setHeldBatchId(b.batchId);
+      setHeldQty(Math.min(b.quantity, SKUS[b.skuId].slotCapacity));
+    }
+  }
+
+  // 手持货箱悬停或走近时的实时上架预览
+  const activePutawaySlot = heldBatch ? (hoveredSlot ?? nearSlotId) : null;
+  const putawayPreview = useMemo(() => {
+    if (!heldBatch || !activePutawaySlot) return null;
+    return previewPutaway(state, {
+      batchId: heldBatch.batchId,
+      slotId: activePutawaySlot,
+      quantity: heldQty,
+    });
+  }, [state, heldBatch, activePutawaySlot, heldQty]);
+
+  function handlePutawaySlot(slotId: SlotId) {
+    if (!heldBatch) return;
+    const payload = { batchId: heldBatch.batchId, slotId, quantity: heldQty };
+    const preview = previewPutaway(state, payload);
+    const skuId = heldBatch.skuId;
+    if (act({ type: 'PUTAWAY', payload }) && preview.ok) {
+      const worldPts = routeToWorldPoints(preview.path);
+      const stops: ForkliftStop[] = worldPts.map((pt, i) => ({
+        x: pt.x,
+        y: pt.y,
+        carrySku: i < worldPts.length - 1 ? skuId : null,
+      }));
+      stops.push({ x: 392, y: 288, carrySku: null });
+      enqueueMission({
+        id: 'putaway-' + Date.now(),
+        sprite: 'forklift',
+        stops,
+        speed: 250,
       });
-      return;
+      const remaining = heldBatch.quantity - heldQty;
+      if (remaining > 0) {
+        setHeldQty(Math.min(remaining, SKUS[skuId].slotCapacity));
+      } else {
+        setHeldBatchId(null);
+      }
     }
-    if (!outbound) {
-      setReceipt({
-        text: `${slotId} · 选择月台批次上架，或在客户订单 / 自由市场中开始拣货。`,
-        bad: false,
-      });
-      return;
+  }
+
+  // 实景拣货模式
+  const pickingActive = overlay === 'dispatch';
+  const outboundAction: OutboundAction | null = useMemo(() => {
+    if (!pickingActive) return null;
+    if (dispatchMode === 'market') {
+      return { type: 'SELL_TO_MARKET', actionId: 'preview', payload: { picks } };
     }
-    const stock = wh.slots[slotId].batch;
-    if (!stock) {
-      setReceipt({ text: slotId + ' 为空位，请选择在架批次。', bad: true });
-      return;
+    if (!selectedOrder) return null;
+    return {
+      type: 'FULFILL_ORDER',
+      actionId: 'preview',
+      payload: { orderId: selectedOrder.id, picks },
+    };
+  }, [pickingActive, dispatchMode, selectedOrder, picks]);
+
+  const outboundPreview = useMemo(() => {
+    if (!outboundAction || picks.length === 0) return null;
+    return previewOutbound(state, outboundAction, 'draft');
+  }, [state, outboundAction, picks]);
+
+  const recommendedSlotIds = useMemo(() => {
+    if (!pickingActive || dispatchMode !== 'order' || !fifoOn || !selectedOrder) {
+      return new Set<SlotId>();
     }
+    return new Set(recommendFifoPicks(state, selectedOrder).map((p) => p.slotId));
+  }, [pickingActive, dispatchMode, fifoOn, selectedOrder, state]);
+
+  const pickingOrderDemand = useMemo(() => {
+    if (!pickingActive || dispatchMode !== 'order' || !selectedOrder) return undefined;
+    const map = new Map<SkuId, number>();
+    for (const item of selectedOrder.items) {
+      map.set(item.skuId, (map.get(item.skuId) ?? 0) + item.quantity);
+    }
+    return map;
+  }, [pickingActive, dispatchMode, selectedOrder]);
+
+  function handlePickSlot(slotId: SlotId) {
+    if (!outboundAction) return;
+    const batch = wh.slots[slotId].batch;
+    if (!batch) return;
     if (picks.some((p) => p.slotId === slotId)) {
       setPicks(picks.filter((p) => p.slotId !== slotId));
       return;
     }
-    // 只是选单的初始输入，订单能否提交由 previewOutbound / dispatchAction 判定。
-    const requested = order?.items.find((item) => item.skuId === stock.skuId);
-    const selected = picks.reduce(
-      (n, p) => n + (wh.slots[p.slotId].batch?.skuId === stock.skuId ? p.quantity : 0),
-      0,
-    );
-    const needed = requested && requested.quantity > selected ? requested.quantity - selected : 1;
-    setPicks([
-      ...picks,
-      { slotId, quantity: order ? Math.min(stock.quantity, needed) : stock.quantity },
-    ]);
+    const demand =
+      dispatchMode === 'order' && selectedOrder
+        ? selectedOrder.items
+            .filter((i) => i.skuId === batch.skuId)
+            .reduce((n, i) => n + i.quantity, 0)
+        : undefined;
+    const picked = picks
+      .filter((p) => wh.slots[p.slotId].batch?.skuId === batch.skuId)
+      .reduce((n, p) => n + p.quantity, 0);
+    const qty =
+      demand && demand > picked
+        ? Math.min(batch.quantity, demand - picked)
+        : dispatchMode === 'market'
+          ? batch.quantity
+          : 1;
+    setPicks([...picks, { slotId, quantity: qty }]);
   }
-  function replace(source?: File) {
-    void exclusive(async () => {
-      try {
-        const next = source ? await storage.importJson(await source.text()) : newFile();
-        if (!source) await storage.save(next);
-        setFile(next);
-        setSaveIssue('');
-        setBill(null);
-        switchTab('buy');
-        openModal(null);
-        setReceipt({
-          text: source ? `存档已导入，已恢复第 ${next.state.day} 天的仓库。` : '新仓库已开业。',
-          bad: false,
-        });
-      } catch (error) {
-        setDialogError('存档操作失败 · ' + errorMessage(error));
+
+  function handleDispatchSubmit() {
+    if (!outboundAction || !outboundPreview?.ok) return;
+    const tripPath = outboundPreview.tripPath;
+    const popupText = `+${money(outboundPreview.revenue)} · ${outboundPreview.tripSteps}步`;
+    const stops = buildOutboundStops(tripPath, picks, wh.slots, popupText);
+
+    if (act(outboundAction)) {
+      enqueueMission({
+        id: 'outbound-' + Date.now(),
+        sprite: fleet.publicRented > 0 ? 'forklift-rental' : 'forklift',
+        stops,
+        speed: 245,
+      });
+      setPicks([]);
+      if (dispatchMode === 'order' && selectedOrder) {
+        const nextOrder = openOrders.find((o) => o.id !== selectedOrder.id);
+        setSelectedOrderId(nextOrder?.id);
       }
-    });
+    }
   }
-  const daily = wh.dailyActivity;
-  const preview = put ? (
-    put.ok ? (
-      <>
-        <strong>{batch && target ? target : `刚上架 · ${lastPut?.slotId}`}</strong> · 往返{' '}
-        {put.steps} 步 · 上架费 {money(put.fee)}{' '}
-        {put.warnings.map((w) => (
-          <b className="warning" key={w}>
-            {warningText[w]}
-          </b>
-        ))}
-      </>
-    ) : (
-      <b className="urgent">
-        {put.error.code} · {put.error.message}
-      </b>
-    )
-  ) : out ? (
-    out.ok ? (
-      <>
-        <strong>拣货 {out.tripSteps} 步</strong> · 拣货费 {money(out.fee)} · 预计营收{' '}
-        {money(out.revenue)} · 预计净额 {money(out.net)}
-        {!out.complete && <small> 按当前已拣数量估算，配齐后可出库。</small>}
-        {out.fifoViolations.length > 0 && (
-          <b className="warning">
-            FIFO 违规提醒 · {out.fifoViolations.map((id) => SKUS[id].name).join('、')}
-          </b>
-        )}
-      </>
-    ) : (
-      <b className="urgent">
-        {out.error.code} · {out.error.message}
-      </b>
-    )
-  ) : batch ? (
-    '悬停货位可预览路径和费用，点击货位确认上架。'
-  ) : outbound ? (
-    '点击在架批次加入清单，即可预览拣货路线和收支。'
-  ) : (
-    '从月台选择一批货物，即可预览上架路线。'
-  );
+
+  // 计算当前在世界地面画出的虚线路线
+  const { routePoints, routeValid } = useMemo(() => {
+    if (pickingActive && outboundPreview?.ok) {
+      return {
+        routePoints: routeToWorldPoints(outboundPreview.tripPath),
+        routeValid: true,
+      };
+    }
+    if (heldBatch && putawayPreview?.ok) {
+      return {
+        routePoints: routeToWorldPoints(putawayPreview.path),
+        routeValid: true,
+      };
+    }
+    return { routePoints: [] as Point[], routeValid: false };
+  }, [pickingActive, outboundPreview, heldBatch, putawayPreview]);
+
+  const statusText = [toast.text, issue].filter(Boolean).join(' · ');
+
+  // 左下角今日待办清单
+  const todoLines = useMemo(() => {
+    if (park.phase === 'morning') {
+      return [
+        wh.staging.length > 0
+          ? `点底部货箱直接摆上高亮货架（剩 ${wh.staging.length} 批）`
+          : '早间月台已清空，可先去急单公告板看货单',
+        '走去院子公告板查看今日急单并进入暗标',
+        '提示：可走近按 E，也可直接点实景货格',
+      ];
+    }
+    if (park.phase === 'bidding') {
+      return [
+        '前往院子「急单公告板」拆项提交密封报价',
+        '若运力紧张，也可在公告板放弃暗标留车等邻居求助',
+      ];
+    }
+    if (park.phase === 'dispatch') {
+      return [
+        openOrders.length > 0
+          ? `点击下方「按单出库拣货」直接点亮起的货箱装车（剩 ${openOrders.length} 单）`
+          : '今日客户工单已全发运，可回办公桌结账',
+        '缺车/缺货可去「外租亭」或向「B 仓协商窗」敲窗谈合作',
+      ];
+    }
+    return ['回「A 仓办公桌」查看当日流水与季评', '提交晚间提前期订货，点击打烊进入明天'];
+  }, [park.phase, wh.staging.length, openOrders.length]);
+
   return (
-    <main className="shell" aria-busy={busy}>
-      <header className="mast">
-        <div className="brand">
-          <span className="brand-icon">
-            <Art kind="crate" />
-          </span>
-          <div>
-            <h1>禾仓作业所</h1>
-            <small>仓储经营台</small>
+    <main className="park-app">
+      <ParkScene
+        state={state}
+        night={light === 'night'}
+        overlay={overlay}
+        open={openStation}
+        deskVisit={deskVisit}
+        heldBatch={heldBatch}
+        heldQuantity={heldQty}
+        hoveredSlot={hoveredSlot}
+        onHoverSlot={setHoveredSlot}
+        putawayPreview={putawayPreview}
+        onNearSlotChange={setNearSlotId}
+        onPutawaySlot={handlePutawaySlot}
+        pickingActive={pickingActive}
+        pickingOrderDemand={pickingOrderDemand}
+        pickedSlots={picks}
+        recommendedSlotIds={recommendedSlotIds}
+        onPickSlot={handlePickSlot}
+        routePoints={routePoints}
+        routeValid={routeValid}
+        missions={missions}
+        onMissionDone={finishMission}
+      />
+
+      {/* 右上角紧凑星露谷暖木状态盒 */}
+      <aside className="hud-corner" aria-label="园区状态总览">
+        <div className="hud-card">
+          <div className="hud-row-top">
+            <strong className="hud-day-title">
+              第 {state.day} 天 · 周{'日一二三四五六'[state.day % 7]}
+            </strong>
+            <span className={'hud-phase-pill ' + light}>
+              {light === 'day' ? '☀ 白昼' : '☾ 夜间'} · {phases[park.phase]}
+            </span>
+          </div>
+          <div className="hud-row-stats">
+            <div>
+              <small>现金</small>
+              <b>{money(wh.cash)}</b>
+            </div>
+            <div>
+              <small>运力</small>
+              <b>
+                {cap - fleet.usedWorkloadSlots}/{cap} 格
+              </b>
+            </div>
+          </div>
+          <div className="hud-row-actions">
+            <button type="button" onClick={() => openDesk(0)}>
+              账簿
+            </button>
+            <button type="button" onClick={() => openDesk(2)}>
+              28天季评
+            </button>
+            <button type="button" onClick={() => setOverlay('guide')}>
+              操作
+            </button>
           </div>
         </div>
-        <div className="tools">
-          <button onClick={() => openModal('history')}>
-            <Icon name="book" />
-            历史账本
-          </button>
-          <button onClick={() => openModal('save')}>
-            <Icon name="save" />
-            导出/导入存档
-          </button>
-          <button onClick={() => openModal('new')}>
-            <Icon name="reset" />
-            新开一局
-          </button>
-        </div>
-      </header>
-      <section className="metrics" aria-label="经营概况">
-        <div className="day">
-          <Icon name="sun" />
-          <span>
-            营业日<strong>第 {state.day} 天</strong>
-          </span>
-        </div>
-        <div className="cash">
-          <small>现金余额</small>
-          <strong>{money(wh.cash)}</strong>
-        </div>
-        <div>
-          <small>今日营收</small>
-          <strong>{money(daily.revenue)}</strong>
-        </div>
-        <div>
-          <small>今日支出</small>
-          <strong>{money(dailySpend(daily))}</strong>
-        </div>
-        <div>
-          <small>行走步数</small>
-          <strong>
-            {daily.totalSteps} <em>步</em>
-          </strong>
-        </div>
-        <div>
-          <small>货位占用</small>
-          <strong>
-            {Object.values(wh.slots).filter((s) => s.batch).length}
-            <em> / {LAYOUT.length}</em>
-          </strong>
-        </div>
-        <button
-          className="settle"
-          disabled={busy}
-          onClick={() => act({ type: 'END_DAY', payload: {}, actionId })}
+      </aside>
+
+      {statusText && (
+        <div
+          className={'hud-toast ' + (toast.bad || issue ? 'bad' : '')}
+          role="status"
+          onClick={() => setToast({ text: '', bad: false })}
+          title={statusText}
         >
-          结束今天并结算 <Icon name="arrow" />
-        </button>
-      </section>
-      {saveIssue && (
-        <p className="alert" role="alert">
-          {saveIssue}
-        </p>
+          {statusText}
+        </div>
       )}
-      <div className="workspace">
-        <WorkPanel
-          tab={tab}
-          switchTab={switchTab}
-          state={state}
-          warehouse={wh}
-          order={order}
-          selectOrder={(id) => {
-            if (id !== orderId) setPicks([]);
-            setOrderId(id);
-          }}
-          picks={picks}
-          edit={(id, q) =>
-            setPicks(picks.map((p) => (p.slotId === id ? { ...p, quantity: q } : p)))
-          }
-          remove={(id) => setPicks(picks.filter((p) => p.slotId !== id))}
-          ready={!!out?.ok && out.complete && !busy}
-          confirm={() => {
-            if (outbound) act(outbound);
-          }}
-          buy={(type, skuId, quantity) => act({ type, actionId, payload: { skuId, quantity } })}
-        />
-        <div className="operations">
-          <Warehouse
-            warehouse={wh}
-            picks={picks}
-            path={path}
-            target={target}
-            hover={hover}
-            choose={chooseSlot}
-            preview={preview}
-            mode={mode}
-            batch={batch}
-            selectBatch={chooseBatch}
-            qty={qty}
-            changeQty={setQty}
-            cancel={() => {
-              setLastPut(null);
-              setBatchId(null);
-              hover(null);
-            }}
-          />
-          <div className={'receipt ' + (receipt.bad ? 'error' : '')} role="status">
-            <b>操作回执</b>
-            <span>{receipt.text}</span>
-          </div>
-        </div>
-      </div>
-      {modal && (
-        <Dialog
-          title={
-            { bill: '当日结算账单', history: '历史账本', new: '新开一局', save: '导出/导入存档' }[
-              modal
-            ]
-          }
-          close={() => {
-            if (!busy) openModal(null);
-          }}
-        >
-          {modal === 'bill' && bill && (
-            <>
-              <Bill {...bill} />
-              <button className="primary full" onClick={() => openModal(null)}>
-                进入第 {state.day} 天 <Icon name="arrow" />
+
+      {/* 左下角今日待办便利贴 */}
+      {overlay !== 'dispatch' && overlay !== 'neighbor' && (
+        <aside className="todo-note" aria-label="今日待办">
+          <div className="todo-title">★ 今日待办 · {phaseTitles[park.phase]}</div>
+          <ul>
+            {todoLines.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+        </aside>
+      )}
+
+      {/* 底部星露谷式 6 格手持货箱热键栏 + 一键叉车理货 / 出库切换 */}
+      {overlay === null && (
+        <section className="hotbar-dock" aria-label="月台暂存货箱热键栏">
+          {heldBatch && (
+            <div className="hotbar-carry-bar">
+              <span>
+                已抱起 <b>{SKUS[heldBatch.skuId].name}</b>（剩 {heldBatch.quantity} 件）
+              </span>
+              <label>
+                上架数量
+                <Quantity label="上架数量" value={heldQty} change={setHeldQty} />
+              </label>
+              <button type="button" onClick={() => setHeldBatchId(null)}>
+                放下
               </button>
-            </>
+            </div>
           )}
-          {modal === 'history' && <History summaries={wh.summaries} />}
-          {modal === 'new' && (
+
+          <div className="hotbar-frame">
+            <div className="hotbar-slots">
+              {Array.from({ length: 6 }, (_, idx) => {
+                const batch = wh.staging[idx];
+                const active = !!batch && heldBatchId === batch.batchId;
+                const expiring = batch?.remainingDays === 1;
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={!batch}
+                    className={[
+                      'hotbar-slot',
+                      batch ? 'filled' : 'empty',
+                      active ? 'active' : '',
+                      expiring ? 'expiring' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    aria-pressed={active}
+                    onClick={() => toggleHoldBatch(idx)}
+                    title={
+                      batch
+                        ? `[${idx + 1}] ${SKUS[batch.skuId].name} ×${batch.quantity}`
+                        : `空栏位 ${idx + 1}`
+                    }
+                  >
+                    <span className="hotbar-num">{idx + 1}</span>
+                    {batch && (
+                      <>
+                        <img src={art('sku-' + batch.skuId)} alt="" draggable={false} />
+                        <span className="hotbar-label">
+                          {SKUS[batch.skuId].name.slice(-2)}×{batch.quantity}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {wh.staging.length > 0 && (park.phase === 'morning' || park.phase === 'dispatch') ? (
+              <button
+                type="button"
+                className="hotbar-action-btn primary"
+                onClick={() => {
+                  if (act({ type: 'QUICK_PUTAWAY', payload: {} })) {
+                    setHeldBatchId(null);
+                  }
+                }}
+              >
+                <strong>一键叉车理货</strong>
+                <small>点货架手动摆 · 或派叉车代劳</small>
+              </button>
+            ) : park.phase === 'dispatch' ? (
+              <button
+                type="button"
+                className="hotbar-action-btn primary"
+                onClick={() => {
+                  setHeldBatchId(null);
+                  setDispatchMode('order');
+                  setOverlay('dispatch');
+                }}
+              >
+                <strong>按单出库拣货 ({openOrders.length})</strong>
+                <small>点击实景货箱 · 派叉车装车发运</small>
+              </button>
+            ) : park.phase === 'morning' ? (
+              <button
+                type="button"
+                className="hotbar-action-btn primary"
+                onClick={() => setOverlay('bulletin')}
+              >
+                <strong>前往急单公告板</strong>
+                <small>月台已清空 · 看今日急单进入暗标</small>
+              </button>
+            ) : park.phase === 'bidding' ? (
+              <button
+                type="button"
+                className="hotbar-action-btn"
+                onClick={() => setOverlay('bulletin')}
+              >
+                <strong>急单公告板暗标</strong>
+                <small>点击拆项报价或放弃留车</small>
+              </button>
+            ) : (
+              <button type="button" className="hotbar-action-btn" onClick={() => openDesk(0)}>
+                <strong>回办公桌结账打烊</strong>
+                <small>查看流水 · 晚间订货</small>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* 左侧停靠窄幅木质工单夹板（白天实景拣货 / 自由市场） */}
+      {overlay === 'dispatch' && (
+        <DispatchClipboard
+          state={state}
+          mode={dispatchMode}
+          onModeChange={(m) => {
+            setDispatchMode(m);
+            setPicks([]);
+          }}
+          orders={openOrders}
+          selectedOrder={selectedOrder}
+          onSelectOrder={(id) => {
+            setSelectedOrderId(id);
+            setPicks([]);
+          }}
+          fifoOn={fifoOn}
+          onToggleFifo={setFifoOn}
+          picks={picks}
+          onChangePickQty={(slotId, quantity) =>
+            setPicks((prev) => prev.map((p) => (p.slotId === slotId ? { ...p, quantity } : p)))
+          }
+          onRemovePick={(slotId) => setPicks((prev) => prev.filter((p) => p.slotId !== slotId))}
+          onClearPicks={() => setPicks([])}
+          onDispatch={handleDispatchSubmit}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {/* 底部星露谷式 B 仓 RPG 像素立绘对话框 */}
+      {overlay === 'neighbor' && (
+        <NeighborModal state={state} act={act} close={() => setOverlay(null)} />
+      )}
+
+      {/* 软木板海报 / 外租亭 / 办公桌账簿 / 操作说明弹窗 */}
+      {(overlay === 'bulletin' ||
+        overlay === 'rental' ||
+        overlay === 'desk' ||
+        overlay === 'guide') && (
+        <Dialog title={modalTitles[overlay]} variant={modalVariants[overlay]} close={closeOverlay}>
+          {overlay === 'bulletin' && <BulletinModal state={state} act={act} />}
+          {overlay === 'rental' && (
+            <RentalMarketModal
+              state={state}
+              act={act}
+              openMarketDispatch={() => {
+                setDispatchMode('market');
+                setPicks([]);
+                setOverlay('dispatch');
+              }}
+            />
+          )}
+          {overlay === 'desk' && (
+            <OfficeDeskModal
+              state={state}
+              act={act}
+              initialTab={deskTab}
+              saveControls={controls}
+              exportData={(current?: PerformanceReport) =>
+                downloadJson(
+                  '禾仓-实验-' + file.seed + '-第' + state.day + '天.json',
+                  JSON.stringify(
+                    {
+                      seed: file.seed,
+                      personality: park.neighbor.personality,
+                      day: state.day,
+                      phase: park.phase,
+                      actions: state.actionLog,
+                      ledgers: park.ledgers.player,
+                      reports: park.reports,
+                      current,
+                    },
+                    null,
+                    2,
+                  ),
+                )
+              }
+              openDispatch={() => {
+                setDispatchMode('order');
+                setPicks([]);
+                setOverlay('dispatch');
+              }}
+            />
+          )}
+          {overlay === 'guide' && (
             <>
-              <p>新仓库将替换当前第 {state.day} 天的进度。可以先导出一份存档。</p>
-              <div className="dialog-actions">
-                <button onClick={() => exportFile(file)}>导出当前存档</button>
-                <button className="primary" disabled={busy} onClick={() => replace()}>
-                  确认新开一局
-                </button>
-              </div>
+              <p>
+                点击园区地面或货架即可平滑走到面前。支持 WASD /
+                方向键移动（斜撞自动贴边滑行）、滚轮缩放大地图、数字键 <kbd>1</kbd>–<kbd>6</kbd>{' '}
+                拿起热键栏货箱、靠近货格或站点按 <kbd>E</kbd> 交互，按 <kbd>Esc</kbd>{' '}
+                收起面板或放下货箱。
+              </p>
+              <ol className="guide">
+                <li>
+                  <b>早间收货</b> 点底部热键栏货箱再点击实景空货格（或走进过道按
+                  E）上架；也可以点「一键叉车理货」看叉车自动穿梭摆架。
+                </li>
+                <li>
+                  <b>上午暗标</b>{' '}
+                  去院子软木板急单公告板查看封顶价与运力，手填货品与发运服务报价并盖章投出。
+                </li>
+                <li>
+                  <b>白天发运</b>{' '}
+                  打开「按单出库拣货」停靠左侧工单夹板，直接点右侧像素货架货箱加入路线，再派叉车进过道铲货装车。缺货或缺车时去外租亭或向
+                  B 仓敲窗协商。
+                </li>
+                <li>
+                  <b>晚间订货</b>{' '}
+                  回办公桌发车结账，查看流水与五维评估，安排标准采购后打烊进入下一天。
+                </li>
+              </ol>
             </>
           )}
-          {modal === 'save' && (
-            <>
-              <p>导出包含经营进度与操作流水的 JSON 文件。导入成功后将替换当前仓库。</p>
-              <div className="dialog-actions">
-                <button
-                  onClick={() => {
-                    exportFile(file);
-                    setReceipt({ text: '已导出当前仓库存档。', bad: false });
-                  }}
-                >
-                  导出 JSON
-                </button>
-                <ImportFile read={replace} />
-              </div>
-            </>
-          )}
-          {dialogError && (
-            <p className="alert" role="alert">
-              {dialogError}
-            </p>
+          {statusText && (
+            <div className={'status-line ' + (toast.bad || issue ? 'bad' : '')} role="status">
+              {statusText}
+            </div>
           )}
         </Dialog>
       )}
