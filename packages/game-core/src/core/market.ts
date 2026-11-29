@@ -1,7 +1,14 @@
 import { ECONOMY } from '../config/economy.js';
 import { SKUS, SKU_IDS } from '../config/skus.js';
 import { randomInt } from './rng.js';
-import type { CustomerOrder, MarketQuote, OrderItem, SkuId } from './types.js';
+import type {
+  CustomerOrder,
+  DailyActivity,
+  GameState,
+  MarketQuote,
+  OrderItem,
+  SkuId,
+} from './types.js';
 
 function samplePrices(cursor: number) {
   const prices = {} as Record<SkuId, { purchasePrice: number; marketPrice: number }>;
@@ -23,6 +30,26 @@ function item(skuId: SkuId, quantity: number): OrderItem {
 
 export function orderRevenue(order: CustomerOrder): number {
   return order.items.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0);
+}
+
+export function orderPenalty(order: CustomerOrder): number {
+  return Math.round(orderRevenue(order) * ECONOMY.penaltyRate);
+}
+
+export function dailySpend(activity: DailyActivity): number {
+  return activity.purchaseSpend + activity.putawayFees + activity.pickingFees;
+}
+
+function trend(change: number): MarketQuote['trend'] {
+  return change > 0 ? 'up' : change < 0 ? 'down' : 'flat';
+}
+
+export function marketSaleTrends({ market, rngState }: Pick<GameState, 'market' | 'rngState'>) {
+  const tomorrow = samplePrices(rngState).prices;
+  const trends = {} as Record<SkuId, MarketQuote['trend']>;
+  for (const sku of SKU_IDS)
+    trends[sku] = trend(tomorrow[sku].marketPrice - market[sku].marketPrice);
+  return trends;
 }
 
 export function generateDay(day: number, rngState: number) {
@@ -75,7 +102,7 @@ export function generateDay(day: number, rngState: number) {
       purchasePrice,
       marketPrice,
       spotPrice: Math.ceil(purchasePrice * ECONOMY.spotMultiplier),
-      trend: change > 0 ? 'up' : change < 0 ? 'down' : 'flat',
+      trend: trend(change),
     };
   }
   return { market, orders, rngState: cursor };

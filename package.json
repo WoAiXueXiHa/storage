@@ -6,9 +6,10 @@
     "apps/*"
   ],
   "scripts": {
+    "dev": "npm run dev --workspace=@storage/web",
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm run test --workspaces",
-    "build": "npm run build --workspaces",
+    "build": "npm run build --workspace=@storage/game-core && npm run build --workspace=@storage/web",
     "format:check": "prettier --check .",
     "format": "prettier --write ."
   },

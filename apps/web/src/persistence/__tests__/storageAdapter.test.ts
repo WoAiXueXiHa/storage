@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { createInitialState, dispatchAction } from '@storage/game-core';
+import { LocalStorageAdapter, type SaveFile } from '../storageAdapter';
+
+function setup() {
+  const data = new Map<string, string>();
+  const adapter = new LocalStorageAdapter(() => ({
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  }));
+  const firstDay = createInitialState(456);
+  const result = dispatchAction(firstDay, { actionId: 'close', type: 'END_DAY', payload: {} });
+  if (!result.ok) throw new Error(result.error.message);
+  const file: SaveFile = { formatVersion: 1, seed: 456, state: result.nextState };
+  return { adapter, file, data };
+}
+
+describe('本地存档边界', () => {
+  it('读写和清除当前存档', async () => {
+    const { adapter, file } = setup();
+    expect(await adapter.load()).toBeNull();
+    await adapter.save(file);
+    expect(await adapter.load()).toEqual(file);
+    await adapter.clear();
+    expect(await adapter.load()).toBeNull();
+  });
+  it('JSON 跨实例往返保留日结、随机游标和动作流水', async () => {
+    const { adapter, file } = setup();
+    const other = setup().adapter;
+    expect(await other.importJson(adapter.exportJson(file))).toEqual(file);
+    expect(await other.load()).toEqual(file);
+  });
+  it('读取损坏 JSON 报错并保留原文', async () => {
+    const { adapter, file, data } = setup();
+    await adapter.save(file);
+    const key = [...data.keys()][0]!;
+    data.set(key, '{');
+    await expect(adapter.load()).rejects.toThrow('JSON 语法错误');
+    expect(data.get(key)).toBe('{');
+  });
+  it('导入拒绝错误版本、残缺字段、坐标、动作和引用，且不覆盖旧档', async () => {
+    const { adapter, file } = setup();
+    await adapter.save(file);
+    for (const [key, value] of [
+      ['formatVersion', 2],
+      ['cash', '坏数据'],
+      ['accessX', -1],
+      ['marketPrice', null],
+      ['type', 'INVALID'],
+      ['activeWarehouseId', 'missing'],
+    ] as const) {
+      const raw = JSON.stringify(file, (k, v) => (k === key ? value : v));
+      await expect(adapter.importJson(raw)).rejects.toThrow('存档结构无效');
+    }
+    await expect(adapter.importJson('')).rejects.toThrow('JSON 语法错误');
+    expect(await adapter.load()).toEqual(file);
+  });
+  it('浏览器拒绝存储时向调用方报告错误', async () => {
+    const denied = new LocalStorageAdapter(() => {
+      throw new Error('访问被拒绝');
+    });
+    await expect(denied.load()).rejects.toThrow('访问被拒绝');
+    await expect(denied.save(setup().file)).rejects.toThrow('访问被拒绝');
+  });
+});

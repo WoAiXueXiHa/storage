@@ -25,6 +25,11 @@ export interface OutboundPreview {
   fifoViolations: SkuId[];
 }
 
+export interface OutboundDraft extends OutboundPreview {
+  complete: boolean;
+  net: number;
+}
+
 function hasPriority(other: InventoryBatch, selected: InventoryBatch): boolean {
   if (other.remainingDays === selected.remainingDays) {
     return other.receivedDay < selected.receivedDay;
@@ -39,7 +44,17 @@ function hasPriority(other: InventoryBatch, selected: InventoryBatch): boolean {
 export function previewOutbound(
   state: GameState,
   action: OutboundAction,
-): OutboundPreview | ActionFailure {
+): OutboundPreview | ActionFailure;
+export function previewOutbound(
+  state: GameState,
+  action: OutboundAction,
+  mode: 'draft',
+): OutboundDraft | ActionFailure;
+export function previewOutbound(
+  state: GameState,
+  action: OutboundAction,
+  mode?: 'draft',
+): OutboundPreview | OutboundDraft | ActionFailure {
   const warehouse = activeWarehouse(state);
   let order: CustomerOrder | undefined;
   if (action.type === 'FULFILL_ORDER') {
@@ -70,16 +85,21 @@ export function previewOutbound(
     maxRate = Math.max(maxRate, SKUS[batch.skuId].handlingCostPerStep);
   }
 
+  let complete = true;
   if (order) {
     const required = new Map<SkuId, number>();
     for (const line of order.items) {
       required.set(line.skuId, (required.get(line.skuId) ?? 0) + line.quantity);
     }
     const wrongQuantity = [...required].some(([sku, qty]) => totals.get(sku) !== qty);
-    if (totals.size !== required.size || wrongQuantity) {
+    complete = totals.size === required.size && !wrongQuantity;
+    const exceedsDemand = [...totals].some(([sku, qty]) => qty > (required.get(sku) ?? 0));
+    if (!complete && (mode !== 'draft' || exceedsDemand)) {
       return failure('ERR_ORDER_MISMATCH', '拣货商品和数量必须与订单逐项相符');
     }
-    revenue = orderRevenue(order);
+    revenue = complete
+      ? orderRevenue(order)
+      : order.items.reduce((sum, line) => sum + (totals.get(line.skuId) ?? 0) * line.unitPrice, 0);
   }
 
   // 模拟整张拣货单扣完后的余量，清单内货位的先后顺序不影响审计。
@@ -98,7 +118,7 @@ export function previewOutbound(
   }
   const tripPath = calculateTripPath(usedSlots);
   const tripSteps = calculatePathSteps(tripPath);
-  return {
+  const preview: OutboundPreview = {
     ok: true,
     tripSteps,
     tripPath,
@@ -106,6 +126,7 @@ export function previewOutbound(
     revenue,
     fifoViolations: [...fifoViolations],
   };
+  return mode === 'draft' ? { ...preview, complete, net: revenue - preview.fee } : preview;
 }
 
 export function outbound(state: GameState, action: OutboundAction): ActionResult {

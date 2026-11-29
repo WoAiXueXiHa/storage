@@ -9,6 +9,34 @@ import type { OutboundAction, SlotId } from '../index.js';
 import { end, freezeDeep, player, rejected, step } from './helpers.js';
 
 describe('订单与自由市场出库', () => {
+  it('未配齐时显示已拣货物的路径、费用和订单净额，同时拒绝提交', () => {
+    const state = createInitialState(1);
+    const action: OutboundAction = {
+      actionId: 'draft',
+      type: 'FULFILL_ORDER',
+      payload: { orderId: 'order-1-1', picks: [{ slotId: 'A-2-01', quantity: 2 }] },
+    };
+    expect(previewOutbound(state, action, 'draft')).toMatchObject({
+      ok: true,
+      complete: false,
+      tripSteps: 4,
+      fee: 4,
+      revenue: 36,
+      net: 32,
+    });
+    expect(dispatchAction(state, action)).toMatchObject({
+      ok: false,
+      error: { code: 'ERR_ORDER_MISMATCH' },
+    });
+    const excess = {
+      ...action,
+      payload: { ...action.payload, picks: [{ slotId: 'A-2-01' as const, quantity: 5 }] },
+    };
+    expect(previewOutbound(state, excess, 'draft')).toMatchObject({
+      ok: false,
+      error: { code: 'ERR_ORDER_MISMATCH' },
+    });
+  });
   it('组合订单跨区拣货，按最高搬运费率结算，清空取尽的货位', () => {
     const initial = createInitialState(10);
     const state = step(initial, {

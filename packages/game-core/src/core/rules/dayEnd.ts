@@ -1,6 +1,6 @@
 import { ECONOMY } from '../../config/economy.js';
 import { SKUS } from '../../config/skus.js';
-import { generateDay, orderRevenue } from '../market.js';
+import { generateDay, orderPenalty } from '../market.js';
 import { activeWarehouse, emptyActivity, warehouseResult } from '../state.js';
 import type {
   ActionResult,
@@ -39,7 +39,7 @@ export function endDay(state: GameState): ActionResult {
   let penalties = 0;
   const orders = warehouse.orders.map((order): CustomerOrder => {
     if (order.status !== 'open' || order.dueDay !== state.day) return order;
-    penalties += Math.round(orderRevenue(order) * ECONOMY.penaltyRate);
+    penalties += orderPenalty(order);
     return { ...order, status: 'expired' };
   });
   cash -= penalties;

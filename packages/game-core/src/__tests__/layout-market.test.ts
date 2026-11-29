@@ -9,6 +9,7 @@ import {
   calculateTripSteps,
   createInitialState,
   generateDay,
+  marketSaleTrends,
 } from '../index.js';
 import { player } from './helpers.js';
 
@@ -105,6 +106,7 @@ describe('开局与每日行情', () => {
     const appliancePrices = new Set<number>();
     for (let day = 2; day <= 256; day++) {
       const next = generateDay(day, current.rngState);
+      const saleTrends = marketSaleTrends(current);
       expect(Object.keys(next.market).sort()).toEqual([...SKU_IDS].sort());
       for (const sku of SKU_IDS) {
         const quote = next.market[sku];
@@ -119,6 +121,8 @@ describe('开局与每日行情', () => {
         expect(quote.spotPrice).toBe(Math.ceil((quote.purchasePrice * 135) / 100));
         const change = quote.purchasePrice - current.market[sku].purchasePrice;
         expect(current.market[sku].trend).toBe(change > 0 ? 'up' : change < 0 ? 'down' : 'flat');
+        const saleChange = next.market[sku].marketPrice - current.market[sku].marketPrice;
+        expect(saleTrends[sku]).toBe(saleChange > 0 ? 'up' : saleChange < 0 ? 'down' : 'flat');
       }
       appliancePrices.add(next.market.appliance.purchasePrice);
       current = next;
