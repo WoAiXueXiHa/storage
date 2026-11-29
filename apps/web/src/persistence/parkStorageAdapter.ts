@@ -1,0 +1,162 @@
+import {
+  createParkState,
+  dispatchAction,
+  LAYOUT,
+  SKU_IDS,
+  type GameAction,
+  type GameState,
+  type ParkState,
+  type NeighborPersonality,
+} from '@storage/game-core';
+
+export interface SaveFileV2 {
+  formatVersion: 2;
+  seed: number;
+  state: GameState & { park: ParkState };
+}
+const key = 'storage.park.v2';
+function invalid(path: string): never {
+  throw new Error('存档结构无效（' + path + '）');
+}
+function record(v: unknown, path: string): Record<string, unknown> {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) invalid(path);
+  return v as Record<string, unknown>;
+}
+const uint = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const positive = (v: unknown) => uint(v) && Number(v) > 0;
+const id = (v: unknown) => typeof v === 'string' && v.length > 0;
+const member = (values: readonly unknown[]) => (v: unknown) => values.includes(v);
+const skuId = member(SKU_IDS),
+  slotId = member(LAYOUT.map((s) => s.id));
+type Fields = Record<string, (v: unknown) => boolean>;
+function matches(value: unknown, schema: Fields): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    Object.keys(obj).length === Object.keys(schema).length &&
+    Object.entries(schema).every(([k, check]) => Object.hasOwn(obj, k) && check(obj[k]))
+  );
+}
+const picks = (v: unknown) =>
+  Array.isArray(v) && v.every((p) => matches(p, { slotId, quantity: positive }));
+const purchase = { skuId, quantity: positive };
+function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fields {
+  switch (type) {
+    case 'ENTER_BIDDING':
+    case 'QUICK_PUTAWAY':
+    case 'SETTLE_EVENING':
+    case 'SLEEP_NEXT_DAY':
+      return {};
+    case 'BUY_STANDARD':
+    case 'BUY_SPOT':
+      return purchase;
+    case 'PUTAWAY':
+      return { batchId: id, slotId, quantity: positive };
+    case 'FULFILL_ORDER':
+      return { orderId: id, picks };
+    case 'SELL_TO_MARKET':
+      return { picks };
+    case 'RENT_PUBLIC_FORKLIFT':
+      return { count: positive };
+    case 'SUBMIT_RUSH_BID':
+      return p.pass === true
+        ? { pass: member([true]) }
+        : { pass: member([false]), goodsBid: uint, serviceBid: uint };
+    case 'RESPOND_NEIGHBOR_REQUEST':
+      if (p.accept === false) return { accept: member([false]) };
+      return Object.hasOwn(p, 'picks')
+        ? { accept: member([true]), askPrice: uint, picks }
+        : { accept: member([true]), askPrice: uint };
+    case 'NEGOTIATE_NEIGHBOR':
+      switch (p.topic) {
+        case 'borrow_forklift':
+          return { topic: member([p.topic]), offerPrice: uint };
+        case 'buy_stock':
+          return { topic: member([p.topic]), skuId, quantity: positive, offerUnitPrice: uint };
+        case 'sell_expiring':
+          return { topic: member([p.topic]), slotId, quantity: positive, askUnitPrice: uint };
+      }
+  }
+  return invalid('action.type / topic');
+}
+
+// 与可信的内核重放结果逐字段比对，同时验证双仓快照、账本和引用一致性。
+// 对象成员无序，数组（尤其是命令序列与批次顺序）有序。
+function verifySnapshot(actual: unknown, expected: unknown, path: string) {
+  if (actual === expected) return;
+  if (
+    expected === null ||
+    typeof expected !== 'object' ||
+    actual === null ||
+    typeof actual !== 'object' ||
+    Array.isArray(actual) !== Array.isArray(expected)
+  )
+    invalid(path);
+  const a = actual as Record<string, unknown>;
+  if (Object.keys(a).length !== Object.keys(expected).length) invalid(path);
+  for (const [field, value] of Object.entries(expected)) {
+    if (!Object.hasOwn(a, field)) invalid(path + '.' + field);
+    verifySnapshot(a[field], value, path + '.' + field);
+  }
+}
+function parseFile(raw: string): SaveFileV2 {
+  let input: unknown;
+  try {
+    input = JSON.parse(raw);
+  } catch {
+    throw new Error('存档 JSON 语法错误');
+  }
+  const file = record(input, 'save');
+  if (file.formatVersion !== 2 || !uint(file.seed) || Number(file.seed) > 0xffffffff)
+    invalid('formatVersion / seed');
+  const seed = file.seed as number,
+    state = record(file.state, 'state');
+  const park = record(state.park, 'park'),
+    personality = record(park.neighbor, 'neighbor').personality;
+  if (!member(['rational', 'reciprocal', 'opportunistic'])(personality))
+    invalid('neighbor.personality');
+  if (!Array.isArray(state.actionLog)) invalid('actionLog');
+  let replayed: GameState = createParkState(seed, {
+    personality: personality as NeighborPersonality,
+  });
+  for (const entry of state.actionLog) {
+    const action = record(record(entry, 'actionLog').action, 'action');
+    const p = record(action.payload, 'action.payload');
+    if (
+      !matches(action, {
+        actionId: id,
+        type: id,
+        payload: (v) => matches(v, payloadSchema(action.type as GameAction['type'], p)),
+      })
+    )
+      invalid('action');
+    const result = dispatchAction(replayed, action as unknown as GameAction);
+    if (!result.ok) invalid('actionLog · ' + result.error.code);
+    replayed = result.nextState;
+  }
+  verifySnapshot(file, { formatVersion: 2, seed, state: replayed }, 'save');
+  return file as unknown as SaveFileV2;
+}
+
+type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export class ParkStorageAdapter {
+  constructor(private readonly getStorage: () => StoragePort = () => window.localStorage) {}
+  load(): SaveFileV2 | null {
+    const raw = this.getStorage().getItem(key);
+    return raw === null ? null : parseFile(raw);
+  }
+  save(file: SaveFileV2) {
+    this.getStorage().setItem(key, JSON.stringify(file));
+  }
+  clear() {
+    this.getStorage().removeItem(key);
+  }
+  exportJson(file: SaveFileV2) {
+    return JSON.stringify(file, null, 2);
+  }
+  importJson(raw: string) {
+    const file = parseFile(raw);
+    this.save(file);
+    return file;
+  }
+}
