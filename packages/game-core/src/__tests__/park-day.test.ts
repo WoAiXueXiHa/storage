@@ -1,0 +1,287 @@
+import { describe, expect, it } from 'vitest';
+import {
+  availableCapacitySlots,
+  calculateFleetFees,
+  calculateOrderWorkload,
+  createInitialState,
+  createParkState,
+  orderRevenue,
+  previewOutbound,
+  replayParkActions,
+} from '../index.js';
+import type { GameAction, SkuId } from '../index.js';
+import { command, freezeDeep, player, rejected, step } from './helpers.js';
+import { dispatchYard, order, pass, quick, settle, sleep, yard } from './park-fixtures.js';
+
+describe('B1 运力与现金账', () => {
+  it.each([
+    [['drink'], 9, false, 1],
+    [['drink'], 10, false, 2],
+    [['milk'], 1, true, 2],
+    [['oil'], 1, false, 2],
+    [['appliance'], 1, false, 2],
+    [['milk', 'drink', 'snack'], 1, false, 2],
+  ] as [SkuId[], number, boolean, number][])(
+    '%j ×%i 急单 %s 占 %i 格',
+    (ids, quantity, rush, expected) => {
+      expect(
+        calculateOrderWorkload(
+          ids.map((skuId) => ({ skuId, quantity })),
+          rush,
+        ),
+      ).toBe(expected);
+    },
+  );
+  it.each([
+    [0, 0, 0, 0, 0, 2],
+    [1, 0, 0, 0, 1, 1],
+    [3, 0, 0, 0, 2, 0],
+    [3, 1, 0, 0, 1, 1],
+    [5, 1, 1, 1, 2, 0],
+    [0, 0, 0, 1, 1, 1],
+  ])('用 %i 格，外租 %i、借入 %i、借出 %i', (used, external, borrowed, lent, working, idle) => {
+    const fleet = {
+      usedWorkloadSlots: used,
+      ownedCount: 2,
+      publicRented: external,
+      borrowedFromNeighbor: borrowed,
+      lentToNeighbor: lent,
+    };
+    expect(availableCapacitySlots(fleet)).toBe((2 + external + borrowed - lent) * 2);
+    expect(calculateFleetFees(fleet)).toEqual({
+      workingOwned: working,
+      idleOwned: idle,
+      workFees: working * 50,
+      idleFees: idle * 30,
+      publicRentalFees: external * 100,
+    });
+  });
+  it('用满四格后拒发；自提不占格，外租立即扣费，晚间不重复扣费', () => {
+    let s = dispatchYard();
+    player(s).orders = Array.from({ length: 6 }, (_, i) => order('small' + i));
+    const ship = (i: number) =>
+      ({
+        type: 'FULFILL_ORDER',
+        payload: { orderId: 'small' + i, picks: [{ slotId: 'A-2-01', quantity: 1 }] },
+      }) as const;
+    for (let i = 0; i < 4; i++) s = step(s, ship(i));
+    rejected(s, ship(4), 'ERR_INSUFFICIENT_CAPACITY');
+    s = step(s, {
+      type: 'SELL_TO_MARKET',
+      payload: { picks: [{ slotId: 'A-2-01', quantity: 1 }] },
+    });
+    expect(s.park!.fleets.player.usedWorkloadSlots).toBe(4);
+    const before = player(s).cash;
+    rejected(s, { type: 'RENT_PUBLIC_FORKLIFT', payload: { count: 0 } }, 'ERR_INVALID_QUANTITY');
+    rejected(s, { type: 'RENT_PUBLIC_FORKLIFT', payload: { count: 99 } }, 'ERR_INSUFFICIENT_CASH');
+    s = step(s, { type: 'RENT_PUBLIC_FORKLIFT', payload: { count: 1 } });
+    expect(player(s).cash).toBe(before - 100);
+    s = step(s, ship(4));
+    const cash = player(s).cash;
+    s = step(s, settle);
+    // 5 格需 3 辆整车，减 1 辆外租，2 台自备车均作业。违约 25×20%=5。
+    expect(player(s).cash).toBe(cash - 100 - 5 - 30 - 8 - 4 - 20);
+    expect(s.park!.ledgers.player[0]).toMatchObject({
+      workFees: 100,
+      idleFees: 0,
+      publicRentalFees: 100,
+      dueOrders: 6,
+      fulfilledDueOrders: 5,
+      stagingBatches: 2,
+      summary: { penalties: 5, totalSteps: 24 },
+    });
+  });
+  it('借入当场转账，借出车按作业收费；翌日归还', () => {
+    let s = dispatchYard();
+    s = step(s, {
+      type: 'NEGOTIATE_NEIGHBOR',
+      payload: { topic: 'borrow_forklift', offerPrice: 78 },
+    });
+    expect(player(s).cash).toBe(1922);
+    expect(s.warehouses['rival-b']!.cash).toBe(2078);
+    s = step(s, settle);
+    expect(s.park!.ledgers.player[0]).toMatchObject({
+      neighborRentSpend: 78,
+      cooperationSavings: 22,
+      workFees: 0,
+      idleFees: 60,
+    });
+    expect(s.park!.ledgers['rival-b'][0]).toMatchObject({
+      rentIncome: 78,
+      cooperationSavings: 58,
+      workFees: 50,
+      idleFees: 30,
+    });
+    s = step(s, sleep);
+    expect(availableCapacitySlots(s.park!.fleets.player)).toBe(4);
+    expect(s.park!.fleets['rival-b'].lentToNeighbor).toBe(0);
+  });
+});
+
+describe('四阶段闸门与收货', () => {
+  it('经典状态无园区；晨、昼、晚均可标准订货，开标前锁住经营动作', () => {
+    expect(createInitialState(3).park).toBeUndefined();
+    rejected(createInitialState(3), pass, 'ERR_WRONG_PHASE');
+    let s = step(createParkState(3), {
+      type: 'BUY_STANDARD',
+      payload: { skuId: 'drink', quantity: 1 },
+    });
+    rejected(s, { type: 'END_DAY', payload: {} }, 'ERR_WRONG_PHASE');
+    rejected(s, { type: 'BUY_SPOT', payload: { skuId: 'drink', quantity: 1 } }, 'ERR_WRONG_PHASE');
+    rejected(s, settle, 'ERR_WRONG_PHASE');
+    rejected(s, sleep, 'ERR_WRONG_PHASE');
+    s = step(s, { type: 'ENTER_BIDDING', payload: {} });
+    for (const action of [
+      quick,
+      { type: 'PUTAWAY', payload: { batchId: 'x', slotId: 'A-1-01', quantity: 1 } },
+      { type: 'FULFILL_ORDER', payload: { orderId: 'x', picks: [] } },
+      { type: 'SELL_TO_MARKET', payload: { picks: [] } },
+      { type: 'BUY_STANDARD', payload: { skuId: 'milk', quantity: 1 } },
+      { type: 'RENT_PUBLIC_FORKLIFT', payload: { count: 1 } },
+      { type: 'NEGOTIATE_NEIGHBOR', payload: { topic: 'borrow_forklift', offerPrice: 80 } },
+      { type: 'RESPOND_NEIGHBOR_REQUEST', payload: { accept: false } },
+      settle,
+      sleep,
+    ] as const)
+      rejected(s, action, 'ERR_WRONG_PHASE');
+    s = step(s, pass);
+    expect(s.park!.phase).toBe('dispatch');
+    rejected(s, pass, 'ERR_WRONG_PHASE');
+    s = step(s, { type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 2 } });
+    s = step(s, settle);
+    expect(s.day).toBe(1);
+    expect(s.park!.phase).toBe('evening');
+    rejected(s, settle, 'ERR_WRONG_PHASE');
+    rejected(s, quick, 'ERR_WRONG_PHASE');
+    const cost = s.market.drink.purchasePrice,
+      before = player(s).cash;
+    s = step(s, { type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 3 } });
+    expect(s.park!.ledgers.player[0]).toMatchObject({
+      eveningPurchaseSpend: 3 * cost,
+      summary: { closingCash: before - 3 * cost, purchaseSpend: 6 * cost },
+    });
+    s = step(s, sleep);
+    expect(s.park!.phase).toBe('morning');
+    expect(s.day).toBe(2);
+    expect(
+      player(s)
+        .staging.filter((b) => b.skuId === 'drink')
+        .map((b) => b.quantity),
+    ).toEqual([1, 2, 3]);
+    expect(player(s).dailyActivity.purchaseSpend).toBe(0);
+    expect(s.warehouses['rival-b']!.summaries).toHaveLength(1);
+    expect(
+      replayParkActions(
+        3,
+        {},
+        s.actionLog.map((e) => e.action),
+      ),
+    ).toMatchObject({ ok: true, nextState: s });
+  });
+  it('快捷上架复用近月台手工动作，费用、步数、批次完全一致', () => {
+    const s = createParkState(9);
+    freezeDeep(s);
+    let manual = step(s, {
+      type: 'PUTAWAY',
+      payload: { batchId: player(s).staging[0]!.batchId, slotId: 'A-2-02', quantity: 8 },
+    });
+    manual = step(manual, {
+      type: 'PUTAWAY',
+      payload: { batchId: player(s).staging[1]!.batchId, slotId: 'B-1-02', quantity: 6 },
+    });
+    const automatic = step(s, quick);
+    expect(player(automatic)).toEqual(player(manual));
+    expect(automatic.park!.activity.player.handledUnits).toBe(14);
+    rejected(automatic, quick, 'ERR_STAGING_EMPTY');
+  });
+  it('重货仅用重型空格，整批跨格时保留月台余量', () => {
+    const s = yard(),
+      w = player(s),
+      oil = w.slots['C-1-01'].batch!;
+    w.staging = [{ ...oil, batchId: 'large', quantity: 57 }];
+    const next = step(s, quick);
+    expect(player(next).staging).toEqual([{ ...oil, batchId: 'large', quantity: 7 }]);
+    expect(player(next).dailyActivity.putawayFees).toBe((8 + 9 + 9 + 10 + 10) * 4);
+    rejected(next, quick, 'ERR_NO_SUITABLE_SLOT');
+  });
+});
+describe('公告板暗标', () => {
+  it('相同货单与行情下三种性格独立密封报价，玩家拆项不影响 B 仓底牌', () => {
+    const prices = (['reciprocal', 'rational', 'opportunistic'] as const).map((personality) => {
+      const s = yard(personality);
+      const first = step(s, pass).park!.rushOrder.neighborBid!;
+      const next = step(s, {
+        type: 'SUBMIT_RUSH_BID',
+        payload: { pass: false, goodsBid: 1, serviceBid: 9 },
+      });
+      expect(next.park!.rushOrder.neighborBid).toBe(first);
+      return first;
+    });
+    expect(prices[0]!).toBeLessThan(prices[1]!);
+    expect(prices[1]!).toBeLessThan(prices[2]!);
+  });
+  it.each([
+    [-1, 2],
+    [2, -1],
+    [0, 0],
+    [0.5, 1],
+    [201, 0],
+    [Infinity, 0],
+    [Number.MAX_SAFE_INTEGER + 1, 0],
+  ])('拒绝拆项 %s + %s', (goodsBid, serviceBid) => {
+    rejected(
+      yard(),
+      { type: 'SUBMIT_RUSH_BID', payload: { pass: false, goodsBid, serviceBid } },
+      'ERR_BID_INVALID',
+    );
+  });
+  it('A 仓低价得标，保留拆项；各行按整元分摊，实收精确，违约金同口径', () => {
+    const s = yard(),
+      next = step(s, {
+        type: 'SUBMIT_RUSH_BID',
+        payload: { pass: false, goodsBid: 11, serviceBid: 2 },
+      });
+    expect(next.park!.rushOrder).toMatchObject({
+      winner: 'player',
+      playerBid: { goodsBid: 11, serviceBid: 2, totalBid: 13 },
+    });
+    const rush = player(next).orders.at(-1)!;
+    expect(orderRevenue(rush)).toBe(13);
+    const ship = {
+      type: 'FULFILL_ORDER',
+      payload: { orderId: rush.id, picks: [{ slotId: 'A-2-01', quantity: 4 }] },
+    } as const;
+    expect(
+      previewOutbound(next, command(next, ship) as Extract<GameAction, { type: 'FULFILL_ORDER' }>),
+    ).toMatchObject({ revenue: 13 });
+    expect(player(step(next, ship)).cash).toBe(2000 + 13 - 4);
+    expect(player(step(next, settle)).summaries[0]!.penalties).toBe(3);
+  });
+  it('B 低价或独家中标，双方放弃则流拍，平价先比历史履约率', () => {
+    const s = yard();
+    const b = step(s, pass);
+    const bid = b.park!.rushOrder.neighborBid!;
+    expect(bid).toBeGreaterThan(0);
+    expect(b.park!.rushOrder.winner).toBe('rival-b');
+    expect(orderRevenue(b.warehouses['rival-b']!.orders.at(-1)!)).toBe(bid);
+    const offer = (total: number) =>
+      ({
+        type: 'SUBMIT_RUSH_BID',
+        payload: { pass: false, goodsBid: total, serviceBid: 0 },
+      }) as const;
+    expect(step(s, offer(bid + 1)).park!.rushOrder.winner).toBe('rival-b');
+    const tie = step(s, offer(bid));
+    expect(tie.rngState).not.toBe(s.rngState);
+    expect(step(s, offer(bid))).toEqual(tie);
+    player(s).orders.push({ ...order('past'), status: 'fulfilled' });
+    expect(step(s, offer(bid)).park!.rushOrder.winner).toBe('player');
+    s.park.rushOrder.ceilingPrice = 1;
+    const expired = step(s, pass);
+    expect(expired.park!.rushOrder).toMatchObject({
+      winner: null,
+      playerBid: null,
+      neighborBid: null,
+    });
+    expect(expired.warehouses['rival-b']!.orders).toHaveLength(0);
+  });
+});
