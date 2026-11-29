@@ -1,0 +1,113 @@
+import { ECONOMY } from '../config/economy.js';
+import { LAYOUT } from '../config/layout.js';
+import { SKUS } from '../config/skus.js';
+import { generateDay } from './market.js';
+import { endDay } from './rules/dayEnd.js';
+import { outbound } from './rules/outbound.js';
+import { purchase } from './rules/purchase.js';
+import { putaway } from './rules/storage.js';
+import { emptyActivity } from './state.js';
+import type {
+  ActionResult,
+  GameAction,
+  GameState,
+  InventoryBatch,
+  SkuId,
+  WarehouseState,
+} from './types.js';
+
+export function createInitialState(seed: number): GameState {
+  const day = 1;
+  const { market, orders, rngState } = generateDay(day, seed >>> 0);
+  const slots = Object.fromEntries(
+    LAYOUT.map((slot) => [slot.id, { ...slot, batch: null }]),
+  ) as WarehouseState['slots'];
+  function initialBatch(
+    skuId: SkuId,
+    quantity: number,
+    remainingDays = SKUS[skuId].shelfLifeDays,
+  ): InventoryBatch {
+    return {
+      batchId: `initial-${skuId}`,
+      skuId,
+      quantity,
+      unitCost: SKUS[skuId].basePurchasePrice,
+      remainingDays,
+      receivedDay: day,
+    };
+  }
+  slots['A-2-01'].batch = initialBatch('drink', 10, 28);
+  slots['B-1-01'].batch = initialBatch('milk', 6, 2);
+  slots['C-1-01'].batch = initialBatch('oil', 4, 28);
+  return {
+    day,
+    version: 0,
+    rngState,
+    activeWarehouseId: 'player',
+    market,
+    actionLog: [],
+    warehouses: {
+      player: {
+        cash: ECONOMY.initialCash,
+        slots,
+        staging: [initialBatch('snack', 8), initialBatch('cherry', 6)],
+        inTransit: [],
+        orders,
+        dailyActivity: emptyActivity(),
+        summaries: [],
+      },
+    },
+  };
+}
+
+function execute(state: GameState, action: GameAction): ActionResult {
+  switch (action.type) {
+    case 'BUY_STANDARD':
+    case 'BUY_SPOT':
+      return purchase(state, action);
+    case 'PUTAWAY':
+      return putaway(state, action.payload);
+    case 'FULFILL_ORDER':
+    case 'SELL_TO_MARKET':
+      return outbound(state, action);
+    case 'END_DAY':
+      return endDay(state);
+  }
+}
+
+// 保存命令的值快照，调用方后续编辑原拣货清单不会改写历史。
+function copyCommand(action: GameAction): GameAction {
+  const copy = { ...action };
+  copy.payload = { ...action.payload };
+  if (copy.type === 'FULFILL_ORDER' || copy.type === 'SELL_TO_MARKET') {
+    const picks = copy.payload.picks.map((pick) => ({ ...pick }));
+    copy.payload = { ...copy.payload, picks };
+  }
+  return copy;
+}
+
+export function dispatchAction(state: GameState, action: GameAction): ActionResult {
+  const result = execute(state, action);
+  if (!result.ok) return result;
+  const seq = state.version + 1;
+  const entry = {
+    seq,
+    day: state.day,
+    warehouseId: state.activeWarehouseId,
+    action: copyCommand(action),
+  };
+  return {
+    ...result,
+    nextState: { ...result.nextState, version: seq, actionLog: [...state.actionLog, entry] },
+  };
+}
+
+// 重放返回最后一步的完整结果；遇到失败则在该动作停止。
+export function replayActions(seed: number, actions: readonly GameAction[]): ActionResult {
+  let result: ActionResult = { ok: true, nextState: createInitialState(seed), events: [] };
+  for (const action of actions) {
+    result = dispatchAction(result.nextState, action);
+    if (!result.ok) return result;
+  }
+  return result;
+}

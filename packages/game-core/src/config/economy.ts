@@ -1,0 +1,10 @@
+export const ECONOMY = {
+  initialCash: 1500,
+  baseDailyFee: 30,
+  rackDailyFee: { ambient: 0, chilled: 8, heavy: 4 },
+  stagingFeePerBatch: 10,
+  penaltyRate: 0.2,
+  spotMultiplier: 1.35,
+  normalDailyDecay: 1,
+  unrefrigeratedChilledDecay: 3,
+} as const;
