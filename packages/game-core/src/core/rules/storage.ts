@@ -1,5 +1,5 @@
 import { SKUS } from '../../config/skus.js';
-import { calculatePathSteps, calculateTripPath } from '../pathing.js';
+import { calculatePathSteps, calculateTripPath, calculateSingleWaySteps } from '../pathing.js';
 import { activeWarehouse, failure, positiveQuantity, warehouseResult } from '../state.js';
 import type {
   ActionFailure,
@@ -50,6 +50,36 @@ export function previewPutaway(
   const path = calculateTripPath([slot]);
   const steps = calculatePathSteps(path);
   return { ok: true, path, steps, fee: steps * sku.handlingCostPerStep, warnings };
+}
+
+export function quickPutaway(state: GameState): ActionResult {
+  const warehouse = activeWarehouse(state);
+  if (!warehouse.staging.length) return failure('ERR_STAGING_EMPTY', '月台没有待上架批次');
+  let nextState = state;
+  const events: DomainEvent[] = [];
+  for (const batch of warehouse.staging) {
+    const sku = SKUS[batch.skuId];
+    const slots = Object.values(activeWarehouse(nextState).slots)
+      .filter((slot) => !slot.batch && (sku.storageClass !== 'heavy' || slot.rackType === 'heavy'))
+      .sort(
+        (a, b) =>
+          Number(b.rackType === sku.storageClass) - Number(a.rackType === sku.storageClass) ||
+          calculateSingleWaySteps(a) - calculateSingleWaySteps(b),
+      );
+    let remaining = batch.quantity;
+    for (const slot of slots) {
+      const quantity = Math.min(remaining, sku.slotCapacity);
+      const result = putaway(nextState, { batchId: batch.batchId, slotId: slot.id, quantity });
+      if (!result.ok) return result;
+      nextState = result.nextState;
+      events.push(...result.events);
+      remaining -= quantity;
+      if (!remaining) break;
+    }
+  }
+  return events.length
+    ? { ok: true, nextState, events }
+    : failure('ERR_NO_SUITABLE_SLOT', '没有可用的合规货位');
 }
 
 export function putaway(state: GameState, payload: PutawayPayload): ActionResult {

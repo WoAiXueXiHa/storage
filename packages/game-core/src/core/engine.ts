@@ -1,3 +1,6 @@
+import { PARK_ECONOMY } from '../config/park.js';
+import { initializePark, executePark } from './park/rules.js';
+import { evaluatePerformance } from './park/evaluation.js';
 import { ECONOMY } from '../config/economy.js';
 import { LAYOUT } from '../config/layout.js';
 import { SKUS } from '../config/skus.js';
@@ -6,12 +9,13 @@ import { endDay } from './rules/dayEnd.js';
 import { outbound } from './rules/outbound.js';
 import { purchase } from './rules/purchase.js';
 import { putaway } from './rules/storage.js';
-import { emptyActivity } from './state.js';
+import { emptyActivity, failure } from './state.js';
 import type {
   ActionResult,
   GameAction,
   GameState,
   InventoryBatch,
+  ParkOptions,
   SkuId,
   WarehouseState,
 } from './types.js';
@@ -60,7 +64,12 @@ export function createInitialState(seed: number): GameState {
   };
 }
 
+export function createParkState(seed: number, options: ParkOptions = {}) {
+  return initializePark(createInitialState(seed), seed, options);
+}
+
 function execute(state: GameState, action: GameAction): ActionResult {
+  if (state.park) return executePark(state, action);
   switch (action.type) {
     case 'BUY_STANDARD':
     case 'BUY_SPOT':
@@ -72,6 +81,8 @@ function execute(state: GameState, action: GameAction): ActionResult {
       return outbound(state, action);
     case 'END_DAY':
       return endDay(state);
+    default:
+      return failure('ERR_WRONG_PHASE', '该动作仅适用于双仓园区');
   }
 }
 
@@ -83,10 +94,13 @@ function copyCommand(action: GameAction): GameAction {
     const picks = copy.payload.picks.map((pick) => ({ ...pick }));
     copy.payload = { ...copy.payload, picks };
   }
+  if (copy.type === 'RESPOND_NEIGHBOR_REQUEST' && copy.payload.accept && copy.payload.picks) {
+    copy.payload = { ...copy.payload, picks: copy.payload.picks.map((p) => ({ ...p })) };
+  }
   return copy;
 }
 
-export function dispatchAction(state: GameState, action: GameAction): ActionResult {
+export function applyCommand(state: GameState, action: GameAction): ActionResult {
   const result = execute(state, action);
   if (!result.ok) return result;
   const seq = state.version + 1;
@@ -102,9 +116,34 @@ export function dispatchAction(state: GameState, action: GameAction): ActionResu
   };
 }
 
+export function dispatchAction(state: GameState, action: GameAction): ActionResult {
+  const result = applyCommand(state, action);
+  if (result.ok && action.type === 'SLEEP_NEXT_DAY' && state.day % PARK_ECONOMY.seasonDays === 0) {
+    const next = result.nextState,
+      park = next.park!;
+    return {
+      ...result,
+      nextState: {
+        ...next,
+        park: { ...park, reports: [...park.reports, evaluatePerformance(next)] },
+      },
+    };
+  }
+  return result;
+}
 // 重放返回最后一步的完整结果；遇到失败则在该动作停止。
 export function replayActions(seed: number, actions: readonly GameAction[]): ActionResult {
-  let result: ActionResult = { ok: true, nextState: createInitialState(seed), events: [] };
+  return replay(createInitialState(seed), actions);
+}
+export function replayParkActions(
+  seed: number,
+  options: ParkOptions,
+  actions: readonly GameAction[],
+): ActionResult {
+  return replay(createParkState(seed, options), actions);
+}
+function replay(initial: GameState, actions: readonly GameAction[]): ActionResult {
+  let result: ActionResult = { ok: true, nextState: initial, events: [] };
   for (const action of actions) {
     result = dispatchAction(result.nextState, action);
     if (!result.ok) return result;

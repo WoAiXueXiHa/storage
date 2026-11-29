@@ -19,7 +19,11 @@ export function receivePurchase(order: PurchaseOrder): StagingBatch {
   };
 }
 
-export function purchase(state: GameState, action: PurchaseAction): ActionResult {
+export function purchase(
+  state: GameState,
+  action: PurchaseAction,
+  id = `purchase-${state.version + 1}`,
+): ActionResult {
   const warehouse = activeWarehouse(state);
   const { skuId, quantity } = action.payload;
   if (!positiveQuantity(quantity)) return failure('ERR_INVALID_QUANTITY', '采购数量必须为正整数');
@@ -30,7 +34,7 @@ export function purchase(state: GameState, action: PurchaseAction): ActionResult
   const cost = unitCost * quantity;
   if (cost > warehouse.cash) return failure('ERR_INSUFFICIENT_CASH', '现金不足以支付采购款');
   const order: PurchaseOrder = {
-    id: `purchase-${state.version + 1}`,
+    id,
     skuId,
     quantity,
     unitCost,

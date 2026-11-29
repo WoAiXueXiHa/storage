@@ -108,7 +108,120 @@ export interface WarehouseState {
   summaries: DaySummary[];
 }
 
+export type DayPhase = 'morning' | 'bidding' | 'dispatch' | 'evening';
+export type NeighborPersonality = 'rational' | 'reciprocal' | 'opportunistic';
+export type ParkWarehouseId = 'player' | 'rival-b';
+export interface ParkOptions {
+  personality?: NeighborPersonality;
+}
+export interface RushOrder {
+  id: string;
+  dueDay: number;
+  items: { skuId: SkuId; quantity: number }[];
+  workloadSlots: 2;
+  ceilingPrice: number;
+  playerBid: { goodsBid: number; serviceBid: number; totalBid: number } | null;
+  neighborBid: number | null;
+  winner: ParkWarehouseId | null;
+}
+export interface FleetDayState {
+  ownedCount: number;
+  usedWorkloadSlots: number;
+  lentToNeighbor: number;
+  borrowedFromNeighbor: number;
+  publicRented: number;
+}
+export type NeighborOffer =
+  | { topic: 'borrow_forklift'; offerPrice: number }
+  | { topic: 'buy_stock'; skuId: SkuId; quantity: number; offerUnitPrice: number }
+  | { topic: 'sell_expiring'; slotId: SlotId; quantity: number; askUnitPrice: number };
+export type HelpResponse =
+  { accept: false } | { accept: true; askPrice: number; picks?: readonly Pick[] };
+export type NegotiationTopic = NeighborOffer['topic'] | 'respond_request';
+export type NeighborHelpRequest =
+  | { topic: 'borrow_forklift'; quantity: 1 }
+  | { topic: 'buy_stock'; skuId: SkuId; quantity: number };
+export interface NeighborMemoryEntry {
+  day: number;
+  topic: NegotiationTopic;
+  outcome: 'deal' | 'refused';
+  price: number;
+  trustChange: number;
+}
+export interface NeighborState {
+  personality: NeighborPersonality;
+  trust: number;
+  memory: NeighborMemoryEntry[];
+  activeRequest: NeighborHelpRequest | null;
+  todayTalks: Record<
+    NegotiationTopic,
+    { rounds: number; lastCounter: number | null; closed: boolean }
+  >;
+}
+export interface NeighborObservation {
+  idleForklifts: number;
+  rackFill: Record<RackType, { occupied: number; total: number; expiringFresh: boolean }>;
+  mood: 'friendly' | 'neutral' | 'cold';
+  activeRequest: NeighborHelpRequest | null;
+}
+export interface ParkDailyActivity {
+  handledUnits: number;
+  pickedUnits: number;
+  pickingTrips: number;
+  temperatureViolations: number;
+  spotSpend: number;
+  cooperationSavings: number;
+  rentIncome: number;
+  neighborRentSpend: number;
+  eveningPurchaseSpend: number;
+}
+export interface ParkDayLedger extends ParkDailyActivity {
+  day: number;
+  warehouseId: ParkWarehouseId;
+  openingNetWorth: number;
+  netWorth: number;
+  fleet: FleetDayState;
+  workingOwned: number;
+  idleOwned: number;
+  workFees: number;
+  idleFees: number;
+  publicRentalFees: number;
+  stagingBatches: number;
+  dueOrders: number;
+  fulfilledDueOrders: number;
+  summary: DaySummary;
+}
+export interface PerformanceReport {
+  fromDay: number;
+  throughDay: number;
+  openingNetWorth: number;
+  closingNetWorth: number;
+  netWorthReturn: number | null;
+  baselineNetWorth: number;
+  relativeToBaseline: number | null;
+  scores: {
+    profitability: number;
+    service: number;
+    efficiency: number;
+    inventory: number;
+    coordination: number;
+  };
+  totalScore: number;
+}
+export interface ParkState {
+  seed: number;
+  phase: DayPhase;
+  rushOrder: RushOrder;
+  neighbor: NeighborState;
+  marketRngState: number;
+  fleets: Record<ParkWarehouseId, FleetDayState>;
+  activity: Record<ParkWarehouseId, ParkDailyActivity>;
+  openingNetWorth: Record<ParkWarehouseId, number>;
+  ledgers: Record<ParkWarehouseId, ParkDayLedger[]>;
+  reports: PerformanceReport[];
+}
 export interface GameState {
+  park?: ParkState;
   day: number;
   version: number;
   rngState: number;
@@ -145,7 +258,20 @@ export type PurchaseAction =
 export type OutboundAction =
   | Command<'FULFILL_ORDER', { orderId: string; picks: readonly Pick[] }>
   | Command<'SELL_TO_MARKET', { picks: readonly Pick[] }>;
+export type ParkAction =
+  | Command<'QUICK_PUTAWAY', Record<string, never>>
+  | Command<'ENTER_BIDDING', Record<string, never>>
+  | Command<
+      'SUBMIT_RUSH_BID',
+      { pass: true } | { pass: false; goodsBid: number; serviceBid: number }
+    >
+  | Command<'RENT_PUBLIC_FORKLIFT', { count: number }>
+  | Command<'NEGOTIATE_NEIGHBOR', NeighborOffer>
+  | Command<'RESPOND_NEIGHBOR_REQUEST', HelpResponse>
+  | Command<'SETTLE_EVENING', Record<string, never>>
+  | Command<'SLEEP_NEXT_DAY', Record<string, never>>;
 export type GameAction =
+  | ParkAction
   | PurchaseAction
   | Command<'PUTAWAY', PutawayPayload>
   | OutboundAction
@@ -169,7 +295,25 @@ export type DomainEvent =
   | { type: 'MARKET_SALE'; revenue: number; tripSteps: number; fee: number }
   | { type: 'DAY_ENDED'; summary: DaySummary };
 
+export type ParkEvent =
+  | { type: 'RUSH_AWARDED'; winner: ParkWarehouseId | null; totalBid: number | null }
+  | {
+      type: 'NEIGHBOR_COUNTER' | 'NEIGHBOR_DEAL' | 'NEIGHBOR_REFUSED';
+      topic: NegotiationTopic;
+      price: number;
+    };
 export type ActionErrorCode =
+  | 'ERR_WRONG_PHASE'
+  | 'ERR_BID_INVALID'
+  | 'ERR_STAGING_EMPTY'
+  | 'ERR_NO_SUITABLE_SLOT'
+  | 'ERR_INSUFFICIENT_CAPACITY'
+  | 'ERR_NEIGHBOR_NO_FORKLIFT'
+  | 'ERR_NEIGHBOR_NO_STOCK'
+  | 'ERR_NOT_EXPIRING'
+  | 'ERR_NEGOTIATION_CLOSED'
+  | 'ERR_NO_ACTIVE_REQUEST'
+  | 'ERR_INVALID_PRICE'
   | 'ERR_INVALID_QUANTITY'
   | 'ERR_SKU_NOT_FOUND'
   | 'ERR_INSUFFICIENT_CASH'
@@ -191,4 +335,5 @@ export interface ActionFailure {
 }
 
 export type ActionResult =
-  { ok: true; nextState: GameState; events: DomainEvent[] } | ActionFailure;
+  | { ok: true; nextState: GameState; events: DomainEvent[]; parkEvents?: ParkEvent[] }
+  | ActionFailure;

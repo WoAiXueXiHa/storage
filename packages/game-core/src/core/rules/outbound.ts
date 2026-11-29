@@ -14,6 +14,8 @@ import type {
   SkuId,
   SlotId,
   SlotState,
+  WarehouseState,
+  Pick,
 } from '../types.js';
 
 export interface OutboundPreview {
@@ -97,9 +99,16 @@ export function previewOutbound(
     if (!complete && (mode !== 'draft' || exceedsDemand)) {
       return failure('ERR_ORDER_MISMATCH', '拣货商品和数量必须与订单逐项相符');
     }
+    // 中标价的整元余数可将同一 SKU 拆为两档单价，草稿逐行分摊数量。
+    const remaining = new Map(totals);
     revenue = complete
       ? orderRevenue(order)
-      : order.items.reduce((sum, line) => sum + (totals.get(line.skuId) ?? 0) * line.unitPrice, 0);
+      : order.items.reduce((sum, line) => {
+          const selected = remaining.get(line.skuId) ?? 0;
+          const quantity = Math.min(line.quantity, selected);
+          remaining.set(line.skuId, selected - quantity);
+          return sum + quantity * line.unitPrice;
+        }, 0);
   }
 
   // 模拟整张拣货单扣完后的余量，清单内货位的先后顺序不影响审计。
@@ -129,13 +138,14 @@ export function previewOutbound(
   return mode === 'draft' ? { ...preview, complete, net: revenue - preview.fee } : preview;
 }
 
-export function outbound(state: GameState, action: OutboundAction): ActionResult {
-  const preview = previewOutbound(state, action);
-  if (!preview.ok) return preview;
-  const { tripSteps, fee, revenue, fifoViolations } = preview;
-  const warehouse = activeWarehouse(state);
+export function shipPicks(
+  warehouse: WarehouseState,
+  picks: readonly Pick[],
+  preview: OutboundPreview,
+  revenue: number,
+): WarehouseState {
   const slots = { ...warehouse.slots };
-  for (const { slotId, quantity } of action.payload.picks) {
+  for (const { slotId, quantity } of picks) {
     const slot = slots[slotId];
     const batch = slot.batch!;
     slots[slotId] = {
@@ -143,6 +153,26 @@ export function outbound(state: GameState, action: OutboundAction): ActionResult
       batch: batch.quantity === quantity ? null : { ...batch, quantity: batch.quantity - quantity },
     };
   }
+  const daily = warehouse.dailyActivity;
+  return {
+    ...warehouse,
+    slots,
+    cash: warehouse.cash + revenue - preview.fee,
+    dailyActivity: {
+      ...daily,
+      totalSteps: daily.totalSteps + preview.tripSteps,
+      pickingFees: daily.pickingFees + preview.fee,
+      revenue: daily.revenue + revenue,
+      fifoViolations: daily.fifoViolations + preview.fifoViolations.length,
+    },
+  };
+}
+
+export function outbound(state: GameState, action: OutboundAction): ActionResult {
+  const preview = previewOutbound(state, action);
+  if (!preview.ok) return preview;
+  const { tripSteps, fee, revenue, fifoViolations } = preview;
+  const warehouse = shipPicks(activeWarehouse(state), action.payload.picks, preview, revenue);
   const events: DomainEvent[] = fifoViolations.map((skuId) => ({ type: 'FIFO_VIOLATION', skuId }));
   let orders = warehouse.orders;
   if (action.type === 'FULFILL_ORDER') {
@@ -154,19 +184,5 @@ export function outbound(state: GameState, action: OutboundAction): ActionResult
   } else {
     events.push({ type: 'MARKET_SALE', revenue, tripSteps, fee });
   }
-  const daily = warehouse.dailyActivity;
-  const nextWarehouse = {
-    ...warehouse,
-    slots,
-    orders,
-    cash: warehouse.cash + revenue - fee,
-    dailyActivity: {
-      ...daily,
-      totalSteps: daily.totalSteps + tripSteps,
-      pickingFees: daily.pickingFees + fee,
-      revenue: daily.revenue + revenue,
-      fifoViolations: daily.fifoViolations + fifoViolations.length,
-    },
-  };
-  return warehouseResult(state, nextWarehouse, events);
+  return warehouseResult(state, { ...warehouse, orders }, events);
 }

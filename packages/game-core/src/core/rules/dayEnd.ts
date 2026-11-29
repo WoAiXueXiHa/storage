@@ -9,11 +9,11 @@ import type {
   GameState,
   InventoryBatch,
   RackType,
+  WarehouseState,
 } from '../types.js';
 import { receivePurchase } from './purchase.js';
 
-export function endDay(state: GameState): ActionResult {
-  const warehouse = activeWarehouse(state);
+export function settleWarehouse(warehouse: WarehouseState, day: number): WarehouseState {
   let expiredUnits = 0;
   let expiredValue = 0;
   function overnight(batch: InventoryBatch, location: RackType | 'staging'): InventoryBatch | null {
@@ -38,7 +38,7 @@ export function endDay(state: GameState): ActionResult {
   // 2. 逐单计违约金，每张订单独立四舍五入。
   let penalties = 0;
   const orders = warehouse.orders.map((order): CustomerOrder => {
-    if (order.status !== 'open' || order.dueDay !== state.day) return order;
+    if (order.status !== 'open' || order.dueDay !== day) return order;
     penalties += orderPenalty(order);
     return { ...order, status: 'expired' };
   });
@@ -62,7 +62,7 @@ export function endDay(state: GameState): ActionResult {
   // 5. 期末快照使用报废后的货位占用率。
   const summary: DaySummary = {
     ...warehouse.dailyActivity,
-    day: state.day,
+    day,
     baseFee: ECONOMY.baseDailyFee,
     chilledFees,
     heavyFees,
@@ -74,22 +74,36 @@ export function endDay(state: GameState): ActionResult {
     closingCash: cash,
   };
 
-  // 6. 次日收货从完整保质期开始，再发布新报价与订单。
-  const day = state.day + 1;
-  const arrivals = warehouse.inTransit
-    .filter((order) => order.arrivalDay === day)
-    .map(receivePurchase);
-  const next = generateDay(day, state.rngState);
-  const nextWarehouse = {
+  return {
     ...warehouse,
     cash,
     slots,
-    staging: [...staging, ...arrivals],
-    inTransit: warehouse.inTransit.filter((order) => order.arrivalDay !== day),
-    orders: [...orders, ...next.orders],
-    dailyActivity: emptyActivity(),
+    staging,
+    orders,
     summaries: [...warehouse.summaries, summary],
   };
+}
+
+export function receiveMorning(warehouse: WarehouseState, day: number, orders: CustomerOrder[]) {
+  const arrivals = warehouse.inTransit
+    .filter((order) => order.arrivalDay === day)
+    .map(receivePurchase);
+  const nextWarehouse = {
+    ...warehouse,
+    staging: [...warehouse.staging, ...arrivals],
+    inTransit: warehouse.inTransit.filter((order) => order.arrivalDay !== day),
+    orders: [...warehouse.orders, ...orders],
+    dailyActivity: emptyActivity(),
+  };
+  return { nextWarehouse, arrivals };
+}
+
+export function endDay(state: GameState): ActionResult {
+  const closed = settleWarehouse(activeWarehouse(state), state.day);
+  const summary = closed.summaries.at(-1)!;
+  const day = state.day + 1;
+  const next = generateDay(day, state.rngState);
+  const { nextWarehouse, arrivals } = receiveMorning(closed, day, next.orders);
   return warehouseResult(
     { ...state, day, market: next.market, rngState: next.rngState },
     nextWarehouse,

@@ -44,8 +44,12 @@ function trend(change: number): MarketQuote['trend'] {
   return change > 0 ? 'up' : change < 0 ? 'down' : 'flat';
 }
 
-export function marketSaleTrends({ market, rngState }: Pick<GameState, 'market' | 'rngState'>) {
-  const tomorrow = samplePrices(rngState).prices;
+export function marketSaleTrends({
+  market,
+  rngState,
+  park,
+}: Pick<GameState, 'market' | 'rngState' | 'park'>) {
+  const tomorrow = samplePrices(park ? park.marketRngState : rngState).prices;
   const trends = {} as Record<SkuId, MarketQuote['trend']>;
   for (const sku of SKU_IDS)
     trends[sku] = trend(tomorrow[sku].marketPrice - market[sku].marketPrice);
@@ -92,6 +96,15 @@ export function generateDay(day: number, rngState: number) {
   }
 
   // 下一个营业日从 cursor 开始抽价。只读前瞻使提示与实际进价一致。
+  return { market: quoteMarket(today, cursor), orders, rngState: cursor };
+}
+
+export function generateParkMarket(cursor: number) {
+  const today = samplePrices(cursor);
+  return { market: quoteMarket(today, today.cursor), marketRngState: today.cursor };
+}
+
+function quoteMarket(today: ReturnType<typeof samplePrices>, cursor: number) {
   const tomorrow = samplePrices(cursor);
   const market = {} as Record<SkuId, MarketQuote>;
   for (const skuId of SKU_IDS) {
@@ -105,5 +118,5 @@ export function generateDay(day: number, rngState: number) {
       trend: trend(change),
     };
   }
-  return { market, orders, rngState: cursor };
+  return market;
 }
