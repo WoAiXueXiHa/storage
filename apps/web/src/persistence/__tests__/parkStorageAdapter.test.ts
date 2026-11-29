@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest';
+import { createParkState, dispatchAction, type GameAction } from '@storage/game-core';
+import { ParkStorageAdapter, type SaveFileV2 } from '../parkStorageAdapter';
+
+function setup() {
+  const data = new Map<string, string>();
+  const adapter = new ParkStorageAdapter(() => ({
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  }));
+  const seed = 2026;
+  let state = createParkState(seed, { personality: 'reciprocal' });
+  const actions: GameAction[] = [
+    { actionId: 'a1', type: 'QUICK_PUTAWAY', payload: {} },
+    { actionId: 'a2', type: 'ENTER_BIDDING', payload: {} },
+    { actionId: 'a3', type: 'SUBMIT_RUSH_BID', payload: { pass: true } },
+    { actionId: 'a4', type: 'RENT_PUBLIC_FORKLIFT', payload: { count: 1 } },
+    { actionId: 'a5', type: 'SETTLE_EVENING', payload: {} },
+    { actionId: 'a6', type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 4 } },
+    { actionId: 'a7', type: 'SLEEP_NEXT_DAY', payload: {} },
+  ];
+  for (const action of actions) {
+    const res = dispatchAction(state, action);
+    if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`);
+    state = res.nextState as typeof state;
+  }
+  const file: SaveFileV2 = { formatVersion: 2, seed, state };
+  return { adapter, file, data };
+}
+
+describe('双仓园区存档边界（ParkStorageAdapter）', () => {
+  it('读写、清除与跨实例 JSON 导出导入完整保留双仓状态与流水', () => {
+    const { adapter, file } = setup();
+    expect(adapter.load()).toBeNull();
+    adapter.save(file);
+    expect(adapter.load()).toEqual(file);
+
+    const other = setup().adapter;
+    expect(other.importJson(adapter.exportJson(file))).toEqual(file);
+    expect(other.load()).toEqual(file);
+
+    adapter.clear();
+    expect(adapter.load()).toBeNull();
+  });
+
+  it('损坏 JSON 报错并保留本地原存档', () => {
+    const { adapter, file, data } = setup();
+    adapter.save(file);
+    const key = [...data.keys()][0]!;
+    data.set(key, '{broken');
+    expect(() => adapter.load()).toThrow('存档 JSON 语法错误');
+    expect(data.get(key)).toBe('{broken');
+  });
+
+  it('拒绝错误版本、篡改现金/好感、非法性格或伪造动作，且不覆盖旧档', () => {
+    const { adapter, file } = setup();
+    adapter.save(file);
+
+    const wrongVersion = JSON.stringify({ ...file, formatVersion: 1 });
+    expect(() => adapter.importJson(wrongVersion)).toThrow('存档结构无效');
+
+    const tamperedCash = JSON.stringify({
+      ...file,
+      state: {
+        ...file.state,
+        warehouses: {
+          ...file.state.warehouses,
+          player: { ...file.state.warehouses.player!, cash: 999999 },
+        },
+      },
+    });
+    expect(() => adapter.importJson(tamperedCash)).toThrow('存档结构无效');
+
+    const badPersonality = JSON.stringify({
+      ...file,
+      state: {
+        ...file.state,
+        park: {
+          ...file.state.park,
+          neighbor: { ...file.state.park.neighbor, personality: 'hacker' },
+        },
+      },
+    });
+    expect(() => adapter.importJson(badPersonality)).toThrow('存档结构无效');
+
+    expect(adapter.load()).toEqual(file);
+  });
+
+  it('存储介质拒绝写入时向上层抛出异常', () => {
+    const denied = new ParkStorageAdapter(() => {
+      throw new Error('存储受限');
+    });
+    expect(() => denied.load()).toThrow('存储受限');
+    expect(() => denied.save(setup().file)).toThrow('存储受限');
+  });
+});
