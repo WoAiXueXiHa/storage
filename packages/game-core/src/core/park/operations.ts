@@ -1,5 +1,5 @@
 import { activeWarehouse, failure } from '../state.js';
-import { outbound } from '../rules/outbound.js';
+import { outbound, resolveOutboundOrders } from '../rules/outbound.js';
 import { putaway, quickPutaway } from '../rules/storage.js';
 import { calculateOrderWorkload, availableCapacitySlots } from './workload.js';
 import type {
@@ -42,15 +42,14 @@ export function parkOutbound(state: GameState, action: OutboundAction): ActionRe
   const owner = state.activeWarehouseId as ParkWarehouseId;
   const park = state.park!;
   const fleet = park.fleets[owner];
-  let workload = 0;
-  if (action.type === 'FULFILL_ORDER') {
-    const order = activeWarehouse(state).orders.find((o) => o.id === action.payload.orderId);
-    if (!order) return failure('ERR_ORDER_NOT_FOUND', '订单不存在');
-    if (order.status !== 'open') return failure('ERR_ORDER_NOT_OPEN', '订单已关闭');
-    workload = calculateOrderWorkload(order.items, order.id.startsWith('rush-'));
-    if (fleet.usedWorkloadSlots + workload > availableCapacitySlots(fleet))
-      return failure('ERR_INSUFFICIENT_CAPACITY', '剩余叉车班次不足');
-  }
+  const resolved = resolveOutboundOrders(activeWarehouse(state), action);
+  if (!resolved.ok) return resolved;
+  const workload = resolved.orders.reduce(
+    (sum, order) => sum + calculateOrderWorkload(order.items, order.id.startsWith('rush-')),
+    0,
+  );
+  if (workload > 0 && fleet.usedWorkloadSlots + workload > availableCapacitySlots(fleet))
+    return failure('ERR_INSUFFICIENT_CAPACITY', '剩余叉车班次不足');
   const result = outbound(state, action);
   if (!result.ok) return result;
   const units = action.payload.picks.reduce((n, p) => n + p.quantity, 0);

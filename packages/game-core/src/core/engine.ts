@@ -77,6 +77,7 @@ function execute(state: GameState, action: GameAction): ActionResult {
     case 'PUTAWAY':
       return putaway(state, action.payload);
     case 'FULFILL_ORDER':
+    case 'FULFILL_BATCH_ORDERS':
     case 'SELL_TO_MARKET':
       return outbound(state, action);
     case 'END_DAY':
@@ -90,6 +91,12 @@ function execute(state: GameState, action: GameAction): ActionResult {
 function copyCommand(action: GameAction): GameAction {
   const copy = { ...action };
   copy.payload = { ...action.payload };
+  if (copy.type === 'FULFILL_BATCH_ORDERS') {
+    copy.payload = {
+      orderIds: [...copy.payload.orderIds],
+      picks: copy.payload.picks.map((p) => ({ ...p })),
+    };
+  }
   if (copy.type === 'FULFILL_ORDER' || copy.type === 'SELL_TO_MARKET') {
     const picks = copy.payload.picks.map((pick) => ({ ...pick }));
     copy.payload = { ...copy.payload, picks };

@@ -1,5 +1,7 @@
 export const ECONOMY = {
   initialCash: 1500,
+  batchMaxOrders: 3,
+  batchSortingFeePerExtraOrder: 6,
   baseDailyFee: 30,
   rackDailyFee: { ambient: 0, chilled: 8, heavy: 4 },
   stagingFeePerBatch: 10,

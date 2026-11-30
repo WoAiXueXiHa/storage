@@ -22,6 +22,7 @@ export { generateParkDay } from './core/park/generator.js';
 export { getNeighborObservation } from './core/park/neighbor.js';
 export {
   recommendFifoPicks,
+  recommendBatchFifoPicks,
   calculateNetWorth,
   evaluatePerformance,
   runBaselineAgent,
@@ -29,6 +30,10 @@ export {
 export { previewPutaway, type PutawayPreview } from './core/rules/storage.js';
 export {
   previewOutbound,
+  compareBatchPicking,
+  outboundTravelFee,
+  ordersRevenue,
+  type BatchComparison,
   type OutboundPreview,
   type OutboundDraft,
 } from './core/rules/outbound.js';

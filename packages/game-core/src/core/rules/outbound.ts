@@ -1,3 +1,4 @@
+import { ECONOMY } from '../../config/economy.js';
 import { SKUS } from '../../config/skus.js';
 import { orderRevenue } from '../market.js';
 import { calculatePathSteps, calculateTripPath } from '../pathing.js';
@@ -22,6 +23,7 @@ export interface OutboundPreview {
   ok: true;
   tripPath: Point[];
   tripSteps: number;
+  sortingFee: number;
   fee: number;
   revenue: number;
   fifoViolations: SkuId[];
@@ -30,6 +32,63 @@ export interface OutboundPreview {
 export interface OutboundDraft extends OutboundPreview {
   complete: boolean;
   net: number;
+}
+
+export function outboundTravelFee(cost: { fee: number; sortingFee: number }): number {
+  return cost.fee - cost.sortingFee;
+}
+
+export function ordersRevenue(orders: readonly CustomerOrder[]): number {
+  return orders.reduce((total, order) => total + orderRevenue(order), 0);
+}
+
+export function resolveOutboundOrders(
+  warehouse: WarehouseState,
+  action: OutboundAction,
+): { ok: true; orders: CustomerOrder[] } | ActionFailure {
+  if (action.type === 'SELL_TO_MARKET') return { ok: true, orders: [] };
+  const ids = action.type === 'FULFILL_ORDER' ? [action.payload.orderId] : action.payload.orderIds;
+  if (
+    action.type === 'FULFILL_BATCH_ORDERS' &&
+    (ids.length < 2 || ids.length > ECONOMY.batchMaxOrders || new Set(ids).size !== ids.length)
+  )
+    return failure('ERR_INVALID_BATCH', '波次须选择 2 至 3 张不同的订单');
+  const orders: CustomerOrder[] = [];
+  for (const id of ids) {
+    const order = warehouse.orders.find((o) => o.id === id);
+    if (!order) return failure('ERR_ORDER_NOT_FOUND', '订单不存在');
+    if (order.status !== 'open') return failure('ERR_ORDER_NOT_OPEN', '订单已完成或已过期');
+    orders.push(order);
+  }
+  return { ok: true, orders };
+}
+
+export function fifoPicksForItems(
+  warehouse: WarehouseState,
+  items: readonly { skuId: SkuId; quantity: number }[],
+  available?: ReadonlyMap<SlotId, number>,
+): Pick[] {
+  const demand = new Map<SkuId, number>();
+  for (const line of items) demand.set(line.skuId, (demand.get(line.skuId) ?? 0) + line.quantity);
+  const picks: Pick[] = [];
+  for (const [skuId, quantity] of demand) {
+    const slots = Object.values(warehouse.slots)
+      .filter((s) => s.batch?.skuId === skuId)
+      .sort(
+        (a, b) =>
+          (a.batch!.remainingDays ?? Infinity) - (b.batch!.remainingDays ?? Infinity) ||
+          a.batch!.receivedDay - b.batch!.receivedDay,
+      );
+    let remaining = quantity;
+    for (const slot of slots) {
+      const take = Math.min(remaining, available ? available.get(slot.id)! : slot.batch!.quantity);
+      if (!take) continue;
+      picks.push({ slotId: slot.id, quantity: take });
+      remaining -= take;
+      if (!remaining) break;
+    }
+  }
+  return picks;
 }
 
 function hasPriority(other: InventoryBatch, selected: InventoryBatch): boolean {
@@ -58,12 +117,9 @@ export function previewOutbound(
   mode?: 'draft',
 ): OutboundPreview | OutboundDraft | ActionFailure {
   const warehouse = activeWarehouse(state);
-  let order: CustomerOrder | undefined;
-  if (action.type === 'FULFILL_ORDER') {
-    order = warehouse.orders.find(({ id }) => id === action.payload.orderId);
-    if (!order) return failure('ERR_ORDER_NOT_FOUND', '订单不存在');
-    if (order.status !== 'open') return failure('ERR_ORDER_NOT_OPEN', '订单已完成或已过期');
-  }
+  const resolved = resolveOutboundOrders(warehouse, action);
+  if (!resolved.ok) return resolved;
+  const { orders } = resolved;
   const picks = action.payload.picks;
   if (picks.length === 0) return failure('ERR_EMPTY_PICKS', '请选择至少一个货位');
   const picked = new Map<SlotId, number>();
@@ -88,9 +144,10 @@ export function previewOutbound(
   }
 
   let complete = true;
-  if (order) {
+  if (orders.length) {
+    const items = orders.flatMap((o) => o.items);
     const required = new Map<SkuId, number>();
-    for (const line of order.items) {
+    for (const line of items) {
       required.set(line.skuId, (required.get(line.skuId) ?? 0) + line.quantity);
     }
     const wrongQuantity = [...required].some(([sku, qty]) => totals.get(sku) !== qty);
@@ -102,8 +159,8 @@ export function previewOutbound(
     // 中标价的整元余数可将同一 SKU 拆为两档单价，草稿逐行分摊数量。
     const remaining = new Map(totals);
     revenue = complete
-      ? orderRevenue(order)
-      : order.items.reduce((sum, line) => {
+      ? ordersRevenue(orders)
+      : items.reduce((sum, line) => {
           const selected = remaining.get(line.skuId) ?? 0;
           const quantity = Math.min(line.quantity, selected);
           remaining.set(line.skuId, selected - quantity);
@@ -127,15 +184,76 @@ export function previewOutbound(
   }
   const tripPath = calculateTripPath(usedSlots);
   const tripSteps = calculatePathSteps(tripPath);
+  const sortingFee =
+    action.type === 'FULFILL_BATCH_ORDERS'
+      ? ECONOMY.batchSortingFeePerExtraOrder * (orders.length - 1)
+      : 0;
   const preview: OutboundPreview = {
     ok: true,
     tripSteps,
     tripPath,
-    fee: tripSteps * maxRate,
+    fee: tripSteps * maxRate + sortingFee,
+    sortingFee,
     revenue,
     fifoViolations: [...fifoViolations],
   };
-  return mode === 'draft' ? { ...preview, complete, net: revenue - preview.fee } : preview;
+  if (mode === 'draft') return { ...preview, complete, net: revenue - preview.fee };
+  // 经典出库严格预览保留原有序列化形状，同时允许直接读取零分拣费。
+  if (action.type !== 'FULFILL_BATCH_ORDERS')
+    Object.defineProperty(preview, 'sortingFee', { enumerable: false });
+  return preview;
+}
+
+export interface BatchComparison {
+  soloSteps: number;
+  soloFee: number;
+  batchSteps: number;
+  batchTravelFee: number;
+  sortingFee: number;
+  batchTotalFee: number;
+  savedSteps: number;
+  savedFee: number;
+}
+
+export function compareBatchPicking(
+  state: GameState,
+  orderIds: readonly string[],
+  picks: readonly Pick[],
+): BatchComparison | null {
+  const batch = previewOutbound(state, {
+    type: 'FULFILL_BATCH_ORDERS',
+    actionId: 'preview',
+    payload: { orderIds, picks },
+  });
+  if (!batch.ok) return null;
+  const wh = activeWarehouse(state);
+  const available = new Map(Object.values(wh.slots).map((s) => [s.id, s.batch?.quantity ?? 0]));
+  let soloSteps = 0;
+  let soloFee = 0;
+  for (const orderId of orderIds) {
+    const order = wh.orders.find((o) => o.id === orderId)!;
+    const soloPicks = fifoPicksForItems(wh, order.items, available);
+    const solo = previewOutbound(state, {
+      type: 'FULFILL_ORDER',
+      actionId: 'preview',
+      payload: { orderId, picks: soloPicks },
+    });
+    if (!solo.ok) return null;
+    soloSteps += solo.tripSteps;
+    soloFee += solo.fee;
+    for (const { slotId, quantity } of soloPicks)
+      available.set(slotId, available.get(slotId)! - quantity);
+  }
+  return {
+    soloSteps,
+    soloFee,
+    batchSteps: batch.tripSteps,
+    batchTravelFee: outboundTravelFee(batch),
+    sortingFee: batch.sortingFee,
+    batchTotalFee: batch.fee,
+    savedSteps: soloSteps - batch.tripSteps,
+    savedFee: soloFee - batch.fee,
+  };
 }
 
 export function shipPicks(
@@ -181,6 +299,19 @@ export function outbound(state: GameState, action: OutboundAction): ActionResult
       order.id === orderId ? { ...order, status: 'fulfilled' } : order,
     );
     events.push({ type: 'ORDER_FULFILLED', orderId, revenue, tripSteps, fee });
+  } else if (action.type === 'FULFILL_BATCH_ORDERS') {
+    const { orderIds } = action.payload;
+    orders = orders.map((order) =>
+      orderIds.includes(order.id) ? { ...order, status: 'fulfilled' } : order,
+    );
+    events.push({
+      type: 'BATCH_ORDERS_FULFILLED',
+      orderIds: [...orderIds],
+      revenue,
+      tripSteps,
+      sortingFee: preview.sortingFee,
+      fee,
+    });
   } else {
     events.push({ type: 'MARKET_SALE', revenue, tripSteps, fee });
   }

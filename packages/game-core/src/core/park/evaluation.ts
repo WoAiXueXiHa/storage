@@ -2,6 +2,7 @@ import { PARK_ECONOMY as E } from '../../config/park.js';
 import { SKUS } from '../../config/skus.js';
 import { applyCommand, createParkState, dispatchAction } from '../engine.js';
 import { orderRevenue } from '../market.js';
+import { fifoPicksForItems } from '../rules/outbound.js';
 import { planReplenishment, planOrderDispatch } from './neighbor.js';
 import type {
   ActionResult,
@@ -10,40 +11,20 @@ import type {
   GameAction,
   ParkOptions,
   PerformanceReport,
-  Pick,
-  SkuId,
   WarehouseState,
 } from '../types.js';
 import { availableCapacitySlots } from './workload.js';
 
-export function fifoPicksForItems(
-  warehouse: WarehouseState,
-  items: readonly { skuId: SkuId; quantity: number }[],
-): Pick[] {
-  const demand = new Map<SkuId, number>();
-  for (const line of items) demand.set(line.skuId, (demand.get(line.skuId) ?? 0) + line.quantity);
-  const picks: Pick[] = [];
-  for (const [skuId, quantity] of demand) {
-    const slots = Object.values(warehouse.slots)
-      .filter((s) => s.batch?.skuId === skuId)
-      .sort(
-        (a, b) =>
-          (a.batch!.remainingDays ?? Infinity) - (b.batch!.remainingDays ?? Infinity) ||
-          a.batch!.receivedDay - b.batch!.receivedDay,
-      );
-    let remaining = quantity;
-    for (const slot of slots) {
-      const take = Math.min(remaining, slot.batch!.quantity);
-      picks.push({ slotId: slot.id, quantity: take });
-      remaining -= take;
-      if (!remaining) break;
-    }
-  }
-  return picks;
-}
+export { fifoPicksForItems };
 // 缺货时返回可拣部分，界面可直接使用草稿预览显示缺口。
 export function recommendFifoPicks(state: GameState, order: CustomerOrder) {
   return fifoPicksForItems(state.warehouses[state.activeWarehouseId]!, order.items);
+}
+export function recommendBatchFifoPicks(state: GameState, orders: readonly CustomerOrder[]) {
+  return fifoPicksForItems(
+    state.warehouses[state.activeWarehouseId]!,
+    orders.flatMap((o) => o.items),
+  );
 }
 export function calculateNetWorth(warehouse: WarehouseState) {
   let residual = 0;

@@ -285,6 +285,7 @@ export function executePark(state: GameState, action: GameAction): ActionResult 
         ? parkPutaway(state, action.type === 'PUTAWAY' ? action.payload : undefined)
         : wrong();
     case 'FULFILL_ORDER':
+    case 'FULFILL_BATCH_ORDERS':
     case 'SELL_TO_MARKET':
       return phase === 'dispatch' || (action.type === 'SELL_TO_MARKET' && phase === 'morning')
         ? parkOutbound(state, action)

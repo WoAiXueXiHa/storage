@@ -257,6 +257,7 @@ export type PurchaseAction =
   Command<'BUY_STANDARD', PurchasePayload> | Command<'BUY_SPOT', PurchasePayload>;
 export type OutboundAction =
   | Command<'FULFILL_ORDER', { orderId: string; picks: readonly Pick[] }>
+  | Command<'FULFILL_BATCH_ORDERS', { orderIds: readonly string[]; picks: readonly Pick[] }>
   | Command<'SELL_TO_MARKET', { picks: readonly Pick[] }>;
 export type ParkAction =
   | Command<'QUICK_PUTAWAY', Record<string, never>>
@@ -292,6 +293,14 @@ export type DomainEvent =
   | { type: PutawayWarning; slotId: SlotId; skuId: SkuId }
   | { type: 'FIFO_VIOLATION'; skuId: SkuId }
   | { type: 'ORDER_FULFILLED'; orderId: string; revenue: number; tripSteps: number; fee: number }
+  | {
+      type: 'BATCH_ORDERS_FULFILLED';
+      orderIds: string[];
+      revenue: number;
+      tripSteps: number;
+      sortingFee: number;
+      fee: number;
+    }
   | { type: 'MARKET_SALE'; revenue: number; tripSteps: number; fee: number }
   | { type: 'DAY_ENDED'; summary: DaySummary };
 
@@ -323,6 +332,7 @@ export type ActionErrorCode =
   | 'ERR_SLOT_CAPACITY_EXCEEDED'
   | 'ERR_WEIGHT_EXCEEDS_RACK'
   | 'ERR_EMPTY_PICKS'
+  | 'ERR_INVALID_BATCH'
   | 'ERR_DUPLICATE_SLOT'
   | 'ERR_INSUFFICIENT_STOCK'
   | 'ERR_ORDER_NOT_FOUND'
