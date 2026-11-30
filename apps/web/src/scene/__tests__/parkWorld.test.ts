@@ -14,10 +14,16 @@ import {
   findPath,
   findPathToNearest,
   canWalkBetween,
+  moveAlongRoute,
   moveWithSliding,
   getDynamicVehicleObstacles,
   routeToWorldPoints,
 } from '../parkWorld';
+import {
+  createFleetSimulation,
+  getFleetPlayerObstacles,
+  buildSlotPreviewRoute,
+} from '../fleetTraffic';
 import type { ParkGame } from '../../parkUi';
 
 describe('园区人行道、过道打通与物理碰撞', () => {
@@ -36,6 +42,22 @@ describe('园区人行道、过道打通与物理碰撞', () => {
       expect(findPath(SPAWN, p)).toEqual([]);
     }
     expect(canWalkBetween(STATIONS.bulletin, STATIONS.neighbor)).toBe(false);
+  });
+
+  it('点击寻路沿拉直的斜线通过东门洞拐角，遇到新障碍时滑动', () => {
+    const start = { x: 645, y: 309.5 };
+    const goal = { x: 651, y: 315.5 };
+    expect(findPath(start, goal)).toEqual([goal]);
+
+    const corner = moveAlongRoute(start, 2, 2, []);
+    expect(corner).toEqual({ x: 647, y: 311.5 });
+    expect(isWalkable({ x: corner.x + 2, y: corner.y })).toBe(false);
+    const through = moveAlongRoute(corner, 2, 2, []);
+    expect(through).toEqual({ x: 649, y: 313.5 });
+    expect(moveAlongRoute(through, 2, 2, [])).toEqual(goal);
+
+    const vehicle = [662, 312, 680, 326] as const;
+    expect(moveAlongRoute(corner, 2, 2, [vehicle])).toEqual({ x: 647, y: 313.5 });
   });
 
   it('从出生点与每座站点可走到其余站点，拉直后的每段留在人行道上', () => {
@@ -70,7 +92,11 @@ describe('园区人行道、过道打通与物理碰撞', () => {
 
   it('动态车辆碰撞盒阻挡通行，且支持分轴滑动与门口拐角推正', () => {
     const state = createParkState(12345) as ParkGame;
-    const obstacles = getDynamicVehicleObstacles(state);
+    const sim = createFleetSimulation(state.park.fleets.player);
+    expect(isWalkable({ x: 390, y: 292 }, getDynamicVehicleObstacles(state))).toBe(true);
+    expect(isWalkable({ x: 390, y: 292 }, getFleetPlayerObstacles(sim))).toBe(true);
+    sim.vehicles[0]!.pos = { x: 390, y: 292 };
+    const obstacles = getDynamicVehicleObstacles(state, getFleetPlayerObstacles(sim));
     expect(obstacles.length).toBeGreaterThan(0);
 
     // 停放作业自备叉车中心位置应阻挡通行
@@ -87,6 +113,21 @@ describe('园区人行道、过道打通与物理碰撞', () => {
     expect(slid.y).toBe(380);
   });
 
+  it('角色被动态叉车包进碰撞盒内时，向外迈步可直接脱困回到可行走区', () => {
+    const state = createParkState(12345) as ParkGame;
+    const sim = createFleetSimulation(state.park.fleets.player);
+    sim.vehicles[0]!.pos = { x: 390, y: 292 };
+    const obstacles = getDynamicVehicleObstacles(state, getFleetPlayerObstacles(sim));
+    const trapped = { x: 390, y: 298 };
+    expect(isWalkable(trapped, obstacles)).toBe(false);
+    let escaped = trapped;
+    for (let step = 0; step < 12; step++) {
+      escaped = moveWithSliding(escaped, 0, 4, obstacles);
+    }
+    expect(isWalkable(escaped, obstacles)).toBe(true);
+    expect(escaped.y).toBeGreaterThan(trapped.y);
+  });
+
   it('点到货架或建筑障碍时自动就近吸附可交互点并寻路', () => {
     const res = findPathToNearest(SPAWN, { x: 180, y: 120 });
     expect(res.snapped).toBe(true);
@@ -97,6 +138,24 @@ describe('园区人行道、过道打通与物理碰撞', () => {
 
   it('24 格物理货位互不重叠，Return Routing 逻辑路径可精确转为世界坐标', () => {
     expect(Object.keys(SLOT_WORLD_MAP)).toHaveLength(24);
+    for (const slot of LAYOUT) {
+      const x = slot.id.startsWith('A-1')
+        ? 122
+        : slot.id.startsWith('A-2')
+          ? slot.x < slot.accessX
+            ? 122
+            : 295
+          : slot.id.startsWith('B-1')
+            ? 420
+            : 536;
+      const p = { x, y: x === 420 ? 266 : [196, 130, 68][slot.y - 2] };
+      expect(SLOT_WORLD_MAP[slot.id].aislePoint).toEqual(p);
+      const preview = buildSlotPreviewRoute([slot.id]);
+      expect(preview).toContainEqual(p);
+      expect(
+        preview.every((q, i) => !i || q.x === preview[i - 1]!.x || q.y === preview[i - 1]!.y),
+      ).toBe(true);
+    }
     for (let i = 0; i < LAYOUT.length; i++) {
       for (let j = i + 1; j < LAYOUT.length; j++) {
         const a = SLOT_WORLD_MAP[LAYOUT[i]!.id];
