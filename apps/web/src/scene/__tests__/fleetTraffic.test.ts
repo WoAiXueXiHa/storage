@@ -29,6 +29,31 @@ import { distance, SLOT_WORLD_MAP } from '../parkWorld';
 const state = createParkState(777);
 const wh = state.warehouses.player!;
 const roster = state.park.fleets.player;
+it('纯越库不派空车，月台直接显示装车回执', () => {
+  const before = createParkState(3);
+  before.park.phase = 'dispatch';
+  const dock = before.warehouses.player!.staging[0]!;
+  before.warehouses.player!.orders = [
+    {
+      id: 'dock',
+      createdDay: 1,
+      dueDay: 1,
+      status: 'open',
+      items: [{ skuId: dock.skuId, quantity: 2, unitPrice: 40 }],
+    },
+  ];
+  const action: GameAction = {
+    type: 'FULFILL_ORDER',
+    actionId: 'dock',
+    payload: { orderId: 'dock', picks: [], stagingPicks: [{ batchId: dock.batchId, quantity: 2 }] },
+  };
+  const result = dispatchAction(before, action);
+  if (!result.ok) throw Error(result.error.message);
+  const sim = createFleetSimulation(before.park.fleets.player);
+  recordFleetAction(sim, before, action, result);
+  expect(sim.orders).toHaveLength(0);
+  expect(consumeVisualEvents(sim).popups).toMatchObject([{ text: '月台直发装车 +¥80 · 0 步' }]);
+});
 const create = () => createFleetSimulation(roster);
 const box = (quantity: number, batchId = 'staged'): InventoryBatch => ({
   ...wh.staging[0]!,

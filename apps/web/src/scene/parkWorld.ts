@@ -1,6 +1,7 @@
 import {
   DOCK,
   FRONT_CROSS_AISLE_Y,
+  REAR_CROSS_AISLE_Y,
   LAYOUT,
   type Point,
   type SlotId,
@@ -463,6 +464,7 @@ export function gridPointToWorld(pt: Point, isColdAisle = false): Point {
     return { x: 406, y: 406 };
   }
   const aisleX = pt.x <= 2 ? 122 : pt.x <= 5 ? 295 : pt.x <= 8 ? 420 : 536;
+  if (pt.y === REAR_CROSS_AISLE_Y) return { x: aisleX, y: 48 };
   if (pt.y === FRONT_CROSS_AISLE_Y) {
     return { x: aisleX, y: 294 };
   }

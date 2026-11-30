@@ -402,6 +402,8 @@ export function ParkScene({
         fleetObstacles.current = getFleetPlayerObstacles(sim);
         latestRef.current.obstacles = fleetObstacles.current;
         setVehicles(fleetRenderSnapshot(sim));
+      }
+      if (sim.events.slotFx.length || sim.events.popups.length) {
         const events = consumeVisualEvents(sim);
         for (const fx of events.slotFx) {
           const seq = ++fxSeq.current,

@@ -41,6 +41,11 @@ const picks = (v: unknown) =>
   Array.isArray(v) && v.every((p) => matches(p, { slotId, quantity: positive }));
 const purchase = { skuId, quantity: positive };
 function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fields {
+  const outbound: Fields = { picks };
+  if (Object.hasOwn(p, 'routing')) outbound.routing = member(['return', 's-shape']);
+  if (type !== 'SELL_TO_MARKET' && Object.hasOwn(p, 'stagingPicks'))
+    outbound.stagingPicks = (v) =>
+      Array.isArray(v) && v.every((pick) => matches(pick, { batchId: id, quantity: positive }));
   switch (type) {
     case 'ENTER_BIDDING':
     case 'QUICK_PUTAWAY':
@@ -50,14 +55,16 @@ function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fi
     case 'BUY_STANDARD':
     case 'BUY_SPOT':
       return purchase;
+    case 'INSPECT_BATCH':
+      return { batchId: id, mode: member(['sample', 'full']) };
     case 'PUTAWAY':
       return { batchId: id, slotId, quantity: positive };
     case 'FULFILL_ORDER':
-      return { orderId: id, picks };
+      return { orderId: id, ...outbound };
     case 'FULFILL_BATCH_ORDERS':
-      return { orderIds: (v) => Array.isArray(v) && v.every(id), picks };
+      return { orderIds: (v) => Array.isArray(v) && v.every(id), ...outbound };
     case 'SELL_TO_MARKET':
-      return { picks };
+      return outbound;
     case 'RENT_PUBLIC_FORKLIFT':
       return { count: positive };
     case 'SUBMIT_RUSH_BID':

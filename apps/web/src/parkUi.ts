@@ -15,6 +15,12 @@ import {
   type PutawayPreview,
   type ActionResult,
   SKUS,
+  inspectionProceeds,
+  type LotQuality,
+  type WarehouseState,
+  type Pick,
+  type SkuId,
+  type StagingPick,
 } from '@storage/game-core';
 
 export type PutawayResult = PutawayPreview | ActionFailure;
@@ -37,6 +43,28 @@ export interface WorldPopup {
 }
 
 export const art = (name: string) => import.meta.env.BASE_URL + 'art/' + name + '.png';
+
+export function pickedBySku(
+  warehouse: WarehouseState,
+  picks: readonly Pick[],
+  stagingPicks: readonly StagingPick[],
+) {
+  const totals = new Map<SkuId, number>();
+  for (const pick of picks) {
+    const batch = warehouse.slots[pick.slotId].batch;
+    if (batch) totals.set(batch.skuId, (totals.get(batch.skuId) ?? 0) + pick.quantity);
+  }
+  for (const pick of stagingPicks) {
+    const batch = warehouse.staging.find((b) => b.batchId === pick.batchId)!;
+    totals.set(batch.skuId, (totals.get(batch.skuId) ?? 0) + pick.quantity);
+  }
+  return totals;
+}
+
+export function manifestWarning(quality: LotQuality | undefined) {
+  if (!quality || quality.inspected || quality.tag === 'clean') return '';
+  return quality.tag === 'bumpy' ? '颠簸压痕' : '雨途受潮';
+}
 
 export const personalities = {
   rational: '老陈 · 只算账',
@@ -134,6 +162,20 @@ export function recordFleetAction(
         : deal && action.type === 'RESPOND_NEIGHBOR_REQUEST' && action.payload.accept
           ? action.payload.picks
           : undefined;
+  const inspection = result.parkEvents?.find((e) => e.type === 'BATCH_INSPECTED');
+  const popup = inspection?.defectsFound
+    ? `索赔成功 +¥${inspectionProceeds(inspection)}`
+    : sale && picks?.length === 0
+      ? `月台直发装车 +¥${sale.revenue} · 0 步`
+      : '';
+  if (popup)
+    sim.events.popups.push({
+      id: 'fx-' + ++sim.eventSeq,
+      x: 482,
+      y: 370,
+      text: popup,
+      tone: 'good',
+    });
   if (picks?.length)
     enqueueTransportOrder(sim, {
       kind: 'outbound',

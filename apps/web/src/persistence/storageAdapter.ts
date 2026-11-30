@@ -128,13 +128,24 @@ const warehouse = fields({
 });
 const buy = fields({ skuId, quantity: positive });
 const picks = list(fields({ slotId, quantity: positive }));
+const stagingPicks = list(fields({ batchId: id, quantity: positive }));
+function outboundPayload(required: Record<string, Check>, allowsStaging: boolean): Check {
+  return (value, path) => {
+    const p = record(value, path);
+    const schema = { ...required, picks } as Record<string, Check>;
+    if (Object.hasOwn(p, 'routing')) schema.routing = oneOf('return', 's-shape');
+    if (allowsStaging && Object.hasOwn(p, 'stagingPicks')) schema.stagingPicks = stagingPicks;
+    fields(schema)(p, path);
+  };
+}
 const payloads: Record<string, Check> = {
   BUY_STANDARD: buy,
   BUY_SPOT: buy,
   PUTAWAY: fields({ batchId: id, slotId, quantity: positive }),
-  FULFILL_ORDER: fields({ orderId: id, picks }),
-  FULFILL_BATCH_ORDERS: fields({ orderIds: list(id), picks }),
-  SELL_TO_MARKET: fields({ picks }),
+  INSPECT_BATCH: fields({ batchId: id, mode: oneOf('sample', 'full') }),
+  FULFILL_ORDER: outboundPayload({ orderId: id }, true),
+  FULFILL_BATCH_ORDERS: outboundPayload({ orderIds: list(id) }, true),
+  SELL_TO_MARKET: outboundPayload({}, false),
   END_DAY: fields({}),
 };
 const action: Check = (v, path) => {

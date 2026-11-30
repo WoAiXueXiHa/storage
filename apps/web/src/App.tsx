@@ -15,6 +15,10 @@ import {
   type OutboundAction,
   type PerformanceReport,
   type Pick,
+  type RoutingPolicy,
+  type StagingPick,
+  INSPECTION_FEES,
+  REAR_CROSS_AISLE_Y,
   type Point,
   type SkuId,
   type SlotId,
@@ -26,11 +30,13 @@ import {
   createFleetSimulation,
   flushFleetSimulation,
 } from './scene/fleetTraffic';
-import { STATIONS, type Station } from './scene/parkWorld';
+import { routeToWorldPoints, STATIONS, type Station } from './scene/parkWorld';
 import { getBeijingLightingMode } from './scene/beijingLighting';
 import { Dialog, Quantity, money, warningText } from './ui';
 import {
   art,
+  manifestWarning,
+  pickedBySku,
   phases,
   phaseTitles,
   type Act,
@@ -58,6 +64,10 @@ function newFile(
 function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
   const deal = r.parkEvents?.[0];
   if (deal) {
+    if (deal.type === 'BATCH_INSPECTED')
+      return deal.defectsFound
+        ? `检出 ${deal.defectsFound} 件次品 · 退款 ¥${deal.refund} · 补偿 ¥${deal.bonus}`
+        : '本次质检未检出次品';
     if (deal.type === 'RUSH_AWARDED')
       return deal.winner === null
         ? '已开标 · 本次流标'
@@ -76,7 +86,7 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
     switch (e.type) {
       case 'BATCH_ORDERS_FULFILLED':
         return [
-          `波次装车（${e.orderIds.length} 单）· ${e.tripSteps} 步 · 搬运 ${money(outboundTravelFee(e))} + 分拣 ${money(e.sortingFee)} · 营收 ${money(e.revenue)}`,
+          `波次装车（${e.orderIds.length} 单）· ${e.tripSteps} 步 · 搬运 ${money(outboundTravelFee(e))} + 分拣 ${money(e.sortingFee)}${e.crossDockFee ? ` + 越库 ${money(e.crossDockFee)}` : ''} · 营收 ${money(e.revenue)}`,
         ];
       case 'ORDER_FULFILLED':
       case 'MARKET_SALE':
@@ -280,6 +290,8 @@ function Game({
   const [batchOrderIds, setBatchOrderIds] = useState<string[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | undefined>(openOrders[0]?.id);
   const [picks, setPicks] = useState<Pick[]>([]);
+  const [stagingPicks, setStagingPicks] = useState<StagingPick[]>([]);
+  const [routing, setRouting] = useState<RoutingPolicy>('return');
   const [fifoOn, setFifoOn] = useState(false);
 
   const simulationRef = useRef<ReturnType<typeof createFleetSimulation> | null>(null);
@@ -319,13 +331,18 @@ function Game({
     [openOrders, batchOrderIds],
   );
 
+  const clearPicks = useCallback(() => {
+    setPicks([]);
+    setStagingPicks([]);
+  }, []);
+
   function changeDispatchMode(mode: DispatchMode) {
     if (mode === dispatchMode) return;
     if (mode === 'batch' && selectedBatchOrders.length < 2) {
       setBatchOrderIds(openOrders.slice(0, 2).map((o) => o.id));
     }
     setDispatchMode(mode);
-    setPicks([]);
+    clearPicks();
   }
 
   // 数字键 1-6 快捷拿取热键栏货箱，Esc 收起当前手头箱子或夹板
@@ -369,17 +386,25 @@ function Game({
       }
       const nextState = result.nextState as ParkGame;
       recordFleetAction(sim, state, action, result);
+      if (state.warehouses.player!.staging !== nextState.warehouses.player!.staging)
+        setStagingPicks([]);
+      if (action.type === 'INSPECT_BATCH') {
+        const remaining = nextState.warehouses.player!.staging.find(
+          (b) => b.batchId === action.payload.batchId,
+        );
+        if (remaining) setHeldQty((qty) => Math.min(qty, remaining.quantity));
+      }
       update({ ...file, state: nextState });
       setToast({ text: receipt(action, result), bad: false });
 
       if (action.type === 'SLEEP_NEXT_DAY') {
         setOverlay(null);
         setHeldBatchId(null);
-        setPicks([]);
+        clearPicks();
       }
       return true;
     },
-    [file, state, update, sim],
+    [file, state, update, sim, clearPicks],
   );
 
   const openStation = useCallback(
@@ -388,7 +413,7 @@ function Game({
         if (!wh.staging.length && park.phase === 'dispatch') {
           setHeldBatchId(null);
           setDispatchMode('order');
-          setPicks([]);
+          clearPicks();
           setOverlay('dispatch');
         } else if (wh.staging.length > 0) {
           const first = wh.staging[0]!;
@@ -414,7 +439,7 @@ function Game({
       setHeldBatchId(null);
       setOverlay(id);
     },
-    [park.phase, wh.staging],
+    [park.phase, wh.staging, clearPicks],
   );
 
   const closeOverlay = () => {
@@ -473,14 +498,19 @@ function Game({
   const outboundAction: OutboundAction | null = useMemo(() => {
     if (!pickingActive) return null;
     if (dispatchMode === 'market') {
-      return { type: 'SELL_TO_MARKET', actionId: 'preview', payload: { picks } };
+      return { type: 'SELL_TO_MARKET', actionId: 'preview', payload: { picks, routing } };
     }
     if (dispatchMode === 'batch') {
       return selectedBatchOrders.length >= 2
         ? {
             type: 'FULFILL_BATCH_ORDERS',
             actionId: 'preview',
-            payload: { orderIds: selectedBatchOrders.map((o) => o.id), picks },
+            payload: {
+              orderIds: selectedBatchOrders.map((o) => o.id),
+              picks,
+              routing,
+              stagingPicks,
+            },
           }
         : null;
     }
@@ -488,14 +518,22 @@ function Game({
     return {
       type: 'FULFILL_ORDER',
       actionId: 'preview',
-      payload: { orderId: selectedOrder.id, picks },
+      payload: { orderId: selectedOrder.id, picks, routing, stagingPicks },
     };
-  }, [pickingActive, dispatchMode, selectedOrder, selectedBatchOrders, picks]);
+  }, [
+    pickingActive,
+    dispatchMode,
+    selectedOrder,
+    selectedBatchOrders,
+    picks,
+    routing,
+    stagingPicks,
+  ]);
 
   const outboundPreview = useMemo(() => {
-    if (!outboundAction || picks.length === 0) return null;
+    if (!outboundAction || (!picks.length && !stagingPicks.length)) return null;
     return previewOutbound(state, outboundAction, 'draft');
-  }, [state, outboundAction, picks]);
+  }, [state, outboundAction, picks, stagingPicks]);
 
   const recommendedSlotIds = useMemo(() => {
     if (!pickingActive || !fifoOn) return new Set<SlotId>();
@@ -519,9 +557,11 @@ function Game({
     return map;
   }, [pickingActive, dispatchMode, selectedOrder, selectedBatchOrders]);
 
+  const selectedQuantities = pickedBySku(wh, picks, stagingPicks);
   function handlePickSlot(slotId: SlotId) {
     const batch = wh.slots[slotId].batch;
     if (!batch) return;
+    const selectedQty = selectedQuantities.get(batch.skuId) ?? 0;
     if (!pickingActive) {
       if (park.phase === 'bidding') {
         setToast({ text: '上午暗标阶段暂不能出库，请先前往急单公告板开标', bad: false });
@@ -534,6 +574,7 @@ function Game({
       setHeldBatchId(null);
       if (park.phase === 'morning' || openOrders.length === 0) {
         setDispatchMode('market');
+        setStagingPicks([]);
         setPicks([{ slotId, quantity: batch.quantity }]);
         setOverlay('dispatch');
         return;
@@ -543,11 +584,11 @@ function Game({
           .flatMap((o) => o.items)
           .filter((i) => i.skuId === batch.skuId)
           .reduce((n, i) => n + i.quantity, 0);
-        const picked = picks
-          .filter((p) => wh.slots[p.slotId].batch?.skuId === batch.skuId)
-          .reduce((n, p) => n + p.quantity, 0);
-        if (!picks.some((p) => p.slotId === slotId) && demand > picked) {
-          setPicks([...picks, { slotId, quantity: Math.min(batch.quantity, demand - picked) }]);
+        if (!picks.some((p) => p.slotId === slotId) && demand > selectedQty) {
+          setPicks([
+            ...picks,
+            { slotId, quantity: Math.min(batch.quantity, demand - selectedQty) },
+          ]);
         } else if (demand === 0) {
           setToast({ text: '已打开波次夹板 · 当前波次不含该商品', bad: false });
         }
@@ -561,13 +602,12 @@ function Game({
         const switching = dispatchMode !== 'order' || targetOrder.id !== selectedOrder?.id;
         setDispatchMode('order');
         setSelectedOrderId(targetOrder.id);
+        if (switching) setStagingPicks([]);
         const basePicks = switching ? [] : picks;
         const demand = targetOrder.items
           .filter((i) => i.skuId === batch.skuId)
           .reduce((n, i) => n + i.quantity, 0);
-        const picked = basePicks
-          .filter((p) => wh.slots[p.slotId].batch?.skuId === batch.skuId)
-          .reduce((n, p) => n + p.quantity, 0);
+        const picked = switching ? 0 : selectedQty;
         if (!basePicks.some((p) => p.slotId === slotId) && demand > picked) {
           setPicks([...basePicks, { slotId, quantity: Math.min(batch.quantity, demand - picked) }]);
         } else if (switching) {
@@ -576,6 +616,7 @@ function Game({
         setOverlay('dispatch');
       } else {
         setDispatchMode('market');
+        setStagingPicks([]);
         setPicks([{ slotId, quantity: batch.quantity }]);
         setOverlay('dispatch');
         setToast({ text: '当前待发订单不含该商品，已切至「自由市场」准备出售', bad: false });
@@ -588,10 +629,7 @@ function Game({
       return;
     }
     const demand = pickingOrderDemand?.get(batch.skuId);
-    const picked = picks
-      .filter((p) => wh.slots[p.slotId].batch?.skuId === batch.skuId)
-      .reduce((n, p) => n + p.quantity, 0);
-    if (dispatchMode === 'batch' && (demand === undefined || demand <= picked)) {
+    if (dispatchMode !== 'market' && (demand === undefined || demand <= selectedQty)) {
       setToast({
         text:
           demand === undefined ? '所选订单没有这项商品' : '该商品已配齐，可先调减已选货箱的数量',
@@ -600,8 +638,8 @@ function Game({
       return;
     }
     const qty =
-      demand && demand > picked
-        ? Math.min(batch.quantity, demand - picked)
+      demand && demand > selectedQty
+        ? Math.min(batch.quantity, demand - selectedQty)
         : dispatchMode === 'market'
           ? batch.quantity
           : 1;
@@ -611,7 +649,7 @@ function Game({
   function handleDispatchSubmit() {
     if (!outboundAction || !outboundPreview?.ok) return;
     if (act(outboundAction)) {
-      setPicks([]);
+      clearPicks();
       if (dispatchMode === 'batch') setBatchOrderIds([]);
       if (dispatchMode === 'order' && selectedOrder) {
         const nextOrder = openOrders.find((o) => o.id !== selectedOrder.id);
@@ -624,7 +662,12 @@ function Game({
   const { routePoints, routeValid } = useMemo(() => {
     if (pickingActive && outboundPreview?.ok) {
       return {
-        routePoints: buildSlotPreviewRoute(picks.map((p) => p.slotId)),
+        routePoints:
+          (outboundPreview.routing === 's-shape' &&
+            outboundPreview.tripPath.some((p) => p.y === REAR_CROSS_AISLE_Y)) ||
+          !picks.length
+            ? routeToWorldPoints(outboundPreview.tripPath)
+            : buildSlotPreviewRoute(picks.map((p) => p.slotId)),
         routeValid: true,
       };
     }
@@ -668,7 +711,7 @@ function Game({
   }, [park.phase, wh.staging.length, openOrders.length]);
 
   return (
-    <main className="park-app">
+    <main className="park-app" data-routing={pickingActive ? routing : undefined}>
       <ParkScene
         state={state}
         night={light === 'night'}
@@ -777,6 +820,19 @@ function Game({
                   change={setHeldQty}
                 />
               </label>
+              {!park.lotQuality[heldBatch.batchId]?.inspected &&
+                (park.phase === 'morning' || park.phase === 'dispatch') &&
+                (['sample', 'full'] as const).map((mode) => (
+                  <button
+                    type="button"
+                    key={mode}
+                    onClick={() =>
+                      act({ type: 'INSPECT_BATCH', payload: { batchId: heldBatch.batchId, mode } })
+                    }
+                  >
+                    {mode === 'sample' ? '抽检' : '全检'} ¥{INSPECTION_FEES[mode]}
+                  </button>
+                ))}
               <button type="button" onClick={() => setHeldBatchId(null)}>
                 放下
               </button>
@@ -788,6 +844,7 @@ function Game({
               {Array.from({ length: 6 }, (_, idx) => {
                 const batch = wh.staging[idx];
                 const active = !!batch && heldBatchId === batch.batchId;
+                const risk = batch && manifestWarning(park.lotQuality[batch.batchId]);
                 const expiring = batch?.remainingDays === 1;
                 return (
                   <button
@@ -814,6 +871,7 @@ function Game({
                     {batch && (
                       <>
                         <img src={art('sku-' + batch.skuId)} alt="" draggable={false} />
+                        {risk && <span className="manifest-risk">{risk}</span>}
                         <span className="hotbar-label">
                           {SKUS[batch.skuId].name.slice(-2)}×{batch.quantity}
                         </span>
@@ -824,7 +882,7 @@ function Game({
               })}
             </div>
 
-            {wh.staging.length > 0 && (park.phase === 'morning' || park.phase === 'dispatch') ? (
+            {wh.staging.length > 0 && (park.phase === 'morning' || park.phase === 'dispatch') && (
               <button
                 type="button"
                 className="hotbar-action-btn primary"
@@ -837,7 +895,8 @@ function Game({
                 <strong>一键叉车理货</strong>
                 <small>点货架手动摆 · 或派叉车代劳</small>
               </button>
-            ) : park.phase === 'dispatch' ? (
+            )}
+            {park.phase === 'dispatch' ? (
               <button
                 type="button"
                 className="hotbar-action-btn primary"
@@ -851,14 +910,16 @@ function Game({
                 <small>点击实景货箱 · 派叉车装车发运</small>
               </button>
             ) : park.phase === 'morning' ? (
-              <button
-                type="button"
-                className="hotbar-action-btn primary"
-                onClick={() => setOverlay('bulletin')}
-              >
-                <strong>前往急单公告板</strong>
-                <small>月台已清空 · 看今日急单进入暗标</small>
-              </button>
+              !wh.staging.length && (
+                <button
+                  type="button"
+                  className="hotbar-action-btn primary"
+                  onClick={() => setOverlay('bulletin')}
+                >
+                  <strong>前往急单公告板</strong>
+                  <small>月台已清空 · 看今日急单进入暗标</small>
+                </button>
+              )
             ) : park.phase === 'bidding' ? (
               <button
                 type="button"
@@ -892,22 +953,32 @@ function Game({
             setBatchOrderIds(
               ids.includes(id) ? ids.filter((selected) => selected !== id) : [...ids, id],
             );
-            setPicks([]);
+            clearPicks();
           }}
           demand={pickingOrderDemand}
+          pickedBySku={selectedQuantities}
           preview={outboundPreview}
           onSelectOrder={(id) => {
             setSelectedOrderId(id);
-            setPicks([]);
+            clearPicks();
           }}
           fifoOn={fifoOn}
           onToggleFifo={setFifoOn}
           picks={picks}
+          routing={routing}
+          onRoutingChange={setRouting}
+          stagingPicks={stagingPicks}
+          onStagingQty={(batchId, quantity) =>
+            setStagingPicks((prev) => [
+              ...prev.filter((pick) => pick.batchId !== batchId),
+              ...(quantity ? [{ batchId, quantity }] : []),
+            ])
+          }
           onChangePickQty={(slotId, quantity) =>
             setPicks((prev) => prev.map((p) => (p.slotId === slotId ? { ...p, quantity } : p)))
           }
           onRemovePick={(slotId) => setPicks((prev) => prev.filter((p) => p.slotId !== slotId))}
-          onClearPicks={() => setPicks([])}
+          onClearPicks={clearPicks}
           onDispatch={handleDispatchSubmit}
           onClose={() => setOverlay(null)}
         />
@@ -931,7 +1002,7 @@ function Game({
               act={act}
               openMarketDispatch={() => {
                 setDispatchMode('market');
-                setPicks([]);
+                clearPicks();
                 setOverlay('dispatch');
               }}
             />
@@ -963,7 +1034,7 @@ function Game({
               }
               openDispatch={() => {
                 setDispatchMode('order');
-                setPicks([]);
+                clearPicks();
                 setOverlay('dispatch');
               }}
             />

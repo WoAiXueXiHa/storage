@@ -27,6 +27,9 @@ const summaryFields = {
   penalties: '订单违约金',
 } as const;
 const parkFields = {
+  inspectionSpend: '质检费',
+  supplierCompensation: '供应商退款与补偿',
+  qualityPenalties: '客户质量索赔',
   workFees: '自备车作业费',
   idleFees: '自备车闲置费',
   publicRentalFees: '公共外租费',

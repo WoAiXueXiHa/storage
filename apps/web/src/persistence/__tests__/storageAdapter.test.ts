@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createInitialState, dispatchAction } from '@storage/game-core';
+import {
+  createInitialState,
+  dispatchAction,
+  replayActions,
+  type GameAction,
+} from '@storage/game-core';
 import { LocalStorageAdapter, type SaveFile } from '../storageAdapter';
 
 function setup() {
@@ -21,6 +26,55 @@ function setup() {
 }
 
 describe('本地存档边界', () => {
+  it('经典混合出库与 S 型市场命令经 JSON 往返可重放，拒绝非法可选键', async () => {
+    const { adapter } = setup();
+    const actions: GameAction[] = [
+      {
+        actionId: 'order',
+        type: 'FULFILL_ORDER',
+        payload: {
+          orderId: 'order-1-3',
+          picks: [{ slotId: 'C-1-01', quantity: 2 }],
+          stagingPicks: [{ batchId: 'initial-snack', quantity: 2 }],
+        },
+      },
+      {
+        actionId: 'wave',
+        type: 'FULFILL_BATCH_ORDERS',
+        payload: {
+          orderIds: ['order-1-1', 'order-1-2'],
+          picks: [
+            { slotId: 'A-2-01', quantity: 4 },
+            { slotId: 'B-1-01', quantity: 3 },
+          ],
+          routing: 's-shape',
+          stagingPicks: [],
+        },
+      },
+      {
+        actionId: 'market',
+        type: 'SELL_TO_MARKET',
+        payload: { picks: [{ slotId: 'A-2-01', quantity: 1 }], routing: 'return' },
+      },
+    ];
+    const result = replayActions(456, actions);
+    if (!result.ok) throw Error(result.error.message);
+    const file: SaveFile = { formatVersion: 1, seed: 456, state: result.nextState };
+    const loaded = await adapter.importJson(adapter.exportJson(file));
+    expect(loaded).toStrictEqual(file);
+    expect(
+      replayActions(
+        456,
+        loaded.state.actionLog.map((e) => e.action),
+      ),
+    ).toStrictEqual(result);
+    for (const payload of [{ routing: 'bad' }, { stagingPicks: [] }, { extra: 2 }]) {
+      const raw = JSON.stringify(file, (_k, v) =>
+        v?.type === 'SELL_TO_MARKET' ? { ...v, payload: { ...v.payload, ...payload } } : v,
+      );
+      await expect(adapter.importJson(raw)).rejects.toThrow('存档结构无效');
+    }
+  });
   it('经典存档接受波次单号数组与拣货清单，拒绝非字符串单号', async () => {
     const { adapter } = setup();
     const result = dispatchAction(createInitialState(456), {

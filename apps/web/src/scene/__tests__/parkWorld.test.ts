@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   calculateTripPath,
+  calculateSShapePath,
   createParkState,
   LAYOUT,
   previewPutaway,
@@ -136,6 +137,17 @@ describe('园区人行道、过道打通与物理碰撞', () => {
     expect(res.path.at(-1)).toEqual(res.target);
   });
 
+  it('S 型地面虚线沿 48 像素北横廊横移，整条路线正交', () => {
+    const slots = createParkState(3).warehouses.player!.slots;
+    const points = routeToWorldPoints(calculateSShapePath([slots['A-1-05'], slots['B-1-05']]));
+    expect(points.filter((p) => p.y === 48)).toEqual([
+      { x: 122, y: 48 },
+      { x: 420, y: 48 },
+    ]);
+    expect(points.every((p, i) => !i || p.x === points[i - 1]!.x || p.y === points[i - 1]!.y)).toBe(
+      true,
+    );
+  });
   it('24 格物理货位互不重叠，Return Routing 逻辑路径可精确转为世界坐标', () => {
     expect(Object.keys(SLOT_WORLD_MAP)).toHaveLength(24);
     for (const slot of LAYOUT) {

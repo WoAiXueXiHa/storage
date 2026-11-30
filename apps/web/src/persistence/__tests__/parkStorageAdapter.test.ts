@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { createParkState, dispatchAction, type GameAction } from '@storage/game-core';
+import {
+  createParkState,
+  dispatchAction,
+  replayParkActions,
+  type GameAction,
+} from '@storage/game-core';
 import { ParkStorageAdapter, type SaveFileV2 } from '../parkStorageAdapter';
 
 function setup() {
@@ -34,6 +39,68 @@ function setup() {
 }
 
 describe('双仓园区存档边界（ParkStorageAdapter）', () => {
+  it('质检、混合波次、S 型市集及次日运单完整往返重放', () => {
+    const { adapter } = setup();
+    const actions: GameAction[] = [
+      {
+        actionId: 'inspect',
+        type: 'INSPECT_BATCH',
+        payload: { batchId: 'player-initial-snack', mode: 'sample' },
+      },
+      {
+        actionId: 'bid',
+        type: 'SUBMIT_RUSH_BID',
+        payload: { pass: false, goodsBid: 13, serviceBid: 0 },
+      },
+      { actionId: 'spot', type: 'BUY_SPOT', payload: { skuId: 'drink', quantity: 4 } },
+      {
+        actionId: 'wave',
+        type: 'FULFILL_BATCH_ORDERS',
+        payload: {
+          orderIds: ['order-player-1-2', 'rush-1'],
+          picks: [
+            { slotId: 'A-2-01', quantity: 5 },
+            { slotId: 'C-1-01', quantity: 2 },
+          ],
+          stagingPicks: [{ batchId: 'purchase-3', quantity: 4 }],
+          routing: 's-shape',
+        },
+      },
+      {
+        actionId: 'market',
+        type: 'SELL_TO_MARKET',
+        payload: { picks: [{ slotId: 'B-1-01', quantity: 2 }], routing: 'return' },
+      },
+      { actionId: 'close', type: 'SETTLE_EVENING', payload: {} },
+      { actionId: 'buy', type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 6 } },
+      { actionId: 'sleep', type: 'SLEEP_NEXT_DAY', payload: {} },
+    ];
+    const result = replayParkActions(3, {}, actions);
+    if (!result.ok) throw Error(result.error.message);
+    const file: SaveFileV2 = {
+      formatVersion: 2,
+      seed: 3,
+      state: result.nextState as SaveFileV2['state'],
+    };
+    const loaded = adapter.importJson(adapter.exportJson(file));
+    expect(loaded).toStrictEqual(file);
+    expect(
+      replayParkActions(
+        3,
+        {},
+        loaded.state.actionLog.map((e) => e.action),
+      ),
+    ).toStrictEqual(result);
+    for (const [key, bad] of [
+      ['mode', 'other'],
+      ['routing', 's'],
+      ['stagingPicks', [{ batchId: 'purchase-3', quantity: 4, extra: true }]],
+    ] as const) {
+      expect(() =>
+        adapter.importJson(JSON.stringify(file, (k, v) => (k === key ? bad : v))),
+      ).toThrow('存档结构无效');
+    }
+  });
   it('重放波次命令，逐字段验证已发订单、运力、日账与拣货清单', () => {
     const { adapter } = setup();
     const file: SaveFileV2 = { formatVersion: 2, seed: 3, state: createParkState(3) };

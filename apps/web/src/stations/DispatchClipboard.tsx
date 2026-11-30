@@ -7,6 +7,9 @@ import {
   orderRevenue,
   ordersRevenue,
   compareBatchPicking,
+  compareRouting,
+  type RoutingPolicy,
+  type StagingPick,
   outboundTravelFee,
   recommendBatchFifoPicks,
   type ActionFailure,
@@ -57,11 +60,16 @@ export interface DispatchClipboardProps {
   selectedBatchOrders: readonly CustomerOrder[];
   onToggleBatchOrder: (id: string) => void;
   demand: ReadonlyMap<SkuId, number> | undefined;
+  pickedBySku: ReadonlyMap<SkuId, number>;
   preview: OutboundDraft | ActionFailure | null;
   onSelectOrder: (orderId: string) => void;
   fifoOn: boolean;
   onToggleFifo: (on: boolean) => void;
   picks: readonly Pick[];
+  stagingPicks: readonly StagingPick[];
+  onStagingQty: (batchId: string, quantity: number) => void;
+  routing: RoutingPolicy;
+  onRoutingChange: (policy: RoutingPolicy) => void;
   onChangePickQty: (slotId: Pick['slotId'], qty: number) => void;
   onRemovePick: (slotId: Pick['slotId']) => void;
   onClearPicks: () => void;
@@ -78,11 +86,16 @@ export function DispatchClipboard({
   selectedBatchOrders,
   onToggleBatchOrder,
   demand,
+  pickedBySku,
   preview,
   onSelectOrder,
   fifoOn,
   onToggleFifo,
   picks,
+  stagingPicks,
+  onStagingQty,
+  routing,
+  onRoutingChange,
   onChangePickQty,
   onRemovePick,
   onClearPicks,
@@ -113,16 +126,15 @@ export function DispatchClipboard({
           state,
           selected.map((o) => o.id),
           complete ? picks : recommendBatchFifoPicks(state, selected),
+          routing,
+          complete ? stagingPicks : [],
         )
       : null;
 
-  // 统计每个 SKU 已拣选件数
-  const pickedBySku = new Map<SkuId, number>();
-  for (const p of picks) {
-    const skuId = wh.slots[p.slotId].batch?.skuId;
-    if (skuId) pickedBySku.set(skuId, (pickedBySku.get(skuId) ?? 0) + p.quantity);
-  }
-
+  const usedSlots = picks.map((p) => wh.slots[p.slotId]);
+  const routes =
+    new Set(usedSlots.map((s) => s.accessX)).size >= 2 ? compareRouting(usedSlots) : null;
+  const dockLots = wh.staging.filter((b) => demand?.has(b.skuId));
   return (
     <aside className="clipboard-panel" aria-label="实景拣货工单夹板">
       <div className="clipboard-clip" aria-hidden="true" />
@@ -225,6 +237,44 @@ export function DispatchClipboard({
                         );
                       })}
                     </ul>
+                    {dockLots.length > 0 && (
+                      <fieldset className="dock-picks">
+                        <legend>
+                          ⚡ 月台越库直发（0 步 · ¥{ECONOMY.crossDockFeePerBatch}/批）
+                        </legend>
+                        {dockLots.map((batch) => {
+                          const pick = stagingPicks.find((p) => p.batchId === batch.batchId);
+                          const needed =
+                            demand.get(batch.skuId)! - (pickedBySku.get(batch.skuId) ?? 0);
+                          return (
+                            <div className="dock-pick" key={batch.batchId}>
+                              <label title={batch.batchId}>
+                                <input
+                                  type="checkbox"
+                                  checked={!!pick}
+                                  disabled={!pick && needed <= 0}
+                                  onChange={() =>
+                                    onStagingQty(
+                                      batch.batchId,
+                                      pick ? 0 : Math.min(batch.quantity, needed),
+                                    )
+                                  }
+                                />
+                                {SKUS[batch.skuId].name} ×{batch.quantity}
+                              </label>
+                              {pick && (
+                                <Quantity
+                                  label={batch.batchId + '直发件数'}
+                                  value={pick.quantity}
+                                  max={batch.quantity}
+                                  change={(qty) => onStagingQty(batch.batchId, qty)}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </fieldset>
+                    )}
 
                     <button
                       type="button"
@@ -266,11 +316,33 @@ export function DispatchClipboard({
           </section>
         )}
 
+        {routes && (
+          <section className="clipboard-card" aria-label="路线比较">
+            <div className="clipboard-tabs routing-tabs">
+              {(['return', 's-shape'] as const).map((policy) => (
+                <button
+                  type="button"
+                  key={policy}
+                  aria-pressed={routing === policy}
+                  onClick={() => onRoutingChange(policy)}
+                >
+                  {policy === 'return' ? '折返 Return' : 'S型穿越'}
+                </button>
+              ))}
+            </div>
+            <small>
+              折返 {routes.returnSteps} 步 · 穿越 {routes.sShapeSteps} 步 ·{' '}
+              {routes.savedSteps === 0
+                ? '步数相同'
+                : `穿越${routes.savedSteps > 0 ? '少走' : '多走'} ${Math.abs(routes.savedSteps)} 步`}
+            </small>
+          </section>
+        )}
         {/* 已选货位微调列表 */}
         <section className="clipboard-picks">
           <div className="split">
             <small>已选实景货箱（{picks.length} 格）</small>
-            {picks.length > 0 && (
+            {(picks.length > 0 || stagingPicks.length > 0) && (
               <button type="button" className="text-link" onClick={onClearPicks}>
                 清空重选
               </button>
@@ -278,7 +350,7 @@ export function DispatchClipboard({
           </div>
           {picks.length === 0 ? (
             <p className="clipboard-hint">
-              请直接点击左侧货架上亮起的货箱，系统会在地面画出 Return Routing 虚线路线。
+              {stagingPicks.length ? '本趟从月台直接装车。' : '点击左侧货架货箱可预览拣货路线。'}
             </p>
           ) : (
             <div className="pick-chip-list">
@@ -319,8 +391,8 @@ export function DispatchClipboard({
               <>
                 <div>
                   往返 <b>{preview.tripSteps} 步</b> ·{' '}
-                  {isBatch
-                    ? `搬运 ${money(outboundTravelFee(preview))} + 分拣 ${money(preview.sortingFee)} = ${money(preview.fee)}`
+                  {isBatch || preview.crossDockFee > 0
+                    ? `搬运 ${money(outboundTravelFee(preview))} + 分拣 ${money(preview.sortingFee)} + 越库 ${money(preview.crossDockFee)} = ${money(preview.fee)}`
                     : `拣货费 ${money(preview.fee)}`}
                 </div>
                 <div>
@@ -351,11 +423,13 @@ export function DispatchClipboard({
             ? '派叉车售出装车'
             : capacityShort
               ? '运力不足 · 请先租车或借车'
-              : isBatch
-                ? `派叉车波次发运 (${selected.length} 单)`
-                : complete
-                  ? '派叉车发运'
-                  : '配齐订单后即可发运'}
+              : complete && !picks.length
+                ? '月台直发装车'
+                : isBatch
+                  ? `派叉车波次发运 (${selected.length} 单)`
+                  : complete
+                    ? '派叉车发运'
+                    : '配齐订单后即可发运'}
         </button>
         {mode !== 'market' && phase !== 'dispatch' && (
           <small className="clipboard-phase-tip">上午暗标开标后即可正式发运</small>

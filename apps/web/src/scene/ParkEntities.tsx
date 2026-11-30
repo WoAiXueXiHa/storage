@@ -12,7 +12,13 @@ import {
   type SkuId,
   type SlotId,
 } from '@storage/game-core';
-import { art, type ParkGame, type PutawayResult, type WorldPopup } from '../parkUi';
+import {
+  art,
+  manifestWarning,
+  type ParkGame,
+  type PutawayResult,
+  type WorldPopup,
+} from '../parkUi';
 import {
   FORKLIFT_W,
   FORKLIFT_H,
@@ -468,6 +474,7 @@ export const ParkEntities = memo(function ParkEntities({
 
       {/* 月台暂存托盘堆垛（按脚底 y 排序） */}
       {projectedStaging.slice(0, 6).map((b, i) => {
+        const risk = manifestWarning(state.park.lotQuality[b.batchId]);
         const y = 384 + Math.floor(i / 3) * 22;
         const isExpiring = b.remainingDays === 1;
         return (
@@ -490,6 +497,7 @@ export const ParkEntities = memo(function ParkEntities({
               alt={'暂存 ' + SKUS[b.skuId].name + ' × ' + b.quantity}
               draggable={false}
             />
+            {risk && <span className="manifest-risk">{risk}</span>}
             <span className={'slot-qty-badge ' + (isExpiring ? 'urgent' : '')}>×{b.quantity}</span>
           </button>
         );

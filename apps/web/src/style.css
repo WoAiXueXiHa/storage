@@ -326,6 +326,10 @@ kbd {
   animation: dash-flow 1.2s linear infinite;
 }
 
+[data-routing='s-shape'] .world-route-svg.valid .route-dash {
+  stroke: #75e9e0;
+}
+
 .world-route-svg.invalid .route-dash {
   stroke: #ff6c5c;
 }
@@ -528,6 +532,38 @@ kbd {
   100% {
     box-shadow: none;
   }
+}
+
+.manifest-risk {
+  position: absolute;
+  top: -4px;
+  right: -3px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: #873818;
+  color: #fff3cc;
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.dock-picks {
+  min-width: 0;
+  margin: 6px 0;
+  border: 1px solid #bc9a6c;
+}
+.dock-picks legend {
+  font-size: 12px;
+  font-weight: bold;
+}
+.dock-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.dock-pick input[type='number'] {
+  width: 3.5em;
 }
 
 /* 月台暂存托盘堆垛 */
@@ -1285,6 +1321,17 @@ kbd {
   gap: 6px;
   padding: 7px 10px;
   border-bottom: 1px solid var(--wood-light);
+}
+
+.routing-tabs {
+  grid-template-columns: repeat(2, 1fr);
+}
+.routing-tabs button {
+  border-radius: 999px;
+}
+.routing-tabs button[aria-pressed='true'] {
+  background: var(--wood-dark);
+  color: var(--parchment);
 }
 
 .clipboard-tabs button {
@@ -2123,6 +2170,12 @@ summary {
   .hotbar-frame {
     flex-direction: column;
     gap: 6px;
+  }
+  .hotbar-carry-bar {
+    max-width: calc(100vw - 16px);
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px;
   }
   .hotbar-slot {
     width: 48px;
