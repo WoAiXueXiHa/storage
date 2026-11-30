@@ -13,6 +13,70 @@ import type { GameAction, SkuId } from '../index.js';
 import { command, freezeDeep, player, rejected, step } from './helpers.js';
 import { dispatchYard, order, pass, quick, settle, sleep, yard } from './park-fixtures.js';
 
+describe('园区波次发运', () => {
+  const bid = {
+    type: 'SUBMIT_RUSH_BID',
+    payload: { pass: false, goodsBid: 13, serviceBid: 0 },
+  } as const;
+  const wave = {
+    type: 'FULFILL_BATCH_ORDERS',
+    payload: {
+      orderIds: ['order-player-1-2', 'rush-1'],
+      picks: [
+        { slotId: 'A-2-01', quantity: 9 },
+        { slotId: 'C-1-01', quantity: 2 },
+      ],
+    },
+  } as const;
+
+  it('老客小单和中标急单合走一趟，占 1+2 格，日结及重放包含整波流水', () => {
+    const dispatch = step(createParkState(3), bid);
+    const shipped = step(dispatch, wave);
+    expect(shipped.park!.fleets.player.usedWorkloadSlots).toBe(3);
+    expect(shipped.park!.activity.player).toMatchObject({
+      handledUnits: 11,
+      pickedUnits: 11,
+      pickingTrips: 1,
+    });
+    const closed = step(shipped, settle);
+    const ledger = closed.park!.ledgers.player[0]!;
+    expect(ledger).toMatchObject({
+      day: 1,
+      pickingTrips: 1,
+      fleet: { usedWorkloadSlots: 3 },
+      workFees: 100,
+      idleFees: 0,
+      fulfilledDueOrders: 1,
+      summary: { totalSteps: 18, pickingFees: 18 * 2 + 6, revenue: 90 + 13, closingCash: 1754 },
+    });
+    expect(ledger.summary).toEqual(player(closed).summaries[0]);
+    expect(
+      replayParkActions(
+        3,
+        {},
+        closed.actionLog.map((e) => e.action),
+      ),
+    ).toMatchObject({ ok: true, nextState: closed });
+  });
+
+  it('阶段先于单号、单号先于运力校验，已有用量计入设备上限', () => {
+    const morning = createParkState(3);
+    rejected(morning, wave, 'ERR_WRONG_PHASE');
+    rejected(step(morning, { type: 'ENTER_BIDDING', payload: {} }), wave, 'ERR_WRONG_PHASE');
+    const dispatch = step(morning, bid);
+    rejected(step(dispatch, settle), wave, 'ERR_WRONG_PHASE');
+    dispatch.park!.fleets.player.usedWorkloadSlots = 2;
+    rejected(dispatch, wave, 'ERR_INSUFFICIENT_CAPACITY');
+    for (const [orderIds, code] of [
+      [['rush-1', 'rush-1'], 'ERR_INVALID_BATCH'],
+      [['missing', 'rush-1'], 'ERR_ORDER_NOT_FOUND'],
+    ] as const)
+      rejected(dispatch, { ...wave, payload: { ...wave.payload, orderIds } }, code);
+    player(dispatch).orders.at(-1)!.status = 'expired';
+    rejected(dispatch, wave, 'ERR_ORDER_NOT_OPEN');
+  });
+});
+
 describe('B1 运力与现金账', () => {
   it.each([
     [['drink'], 9, false, 1],

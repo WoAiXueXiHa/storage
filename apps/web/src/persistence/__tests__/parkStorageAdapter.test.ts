@@ -34,6 +34,41 @@ function setup() {
 }
 
 describe('双仓园区存档边界（ParkStorageAdapter）', () => {
+  it('重放波次命令，逐字段验证已发订单、运力、日账与拣货清单', () => {
+    const { adapter } = setup();
+    const file: SaveFileV2 = { formatVersion: 2, seed: 3, state: createParkState(3) };
+    const orderIds = ['order-player-1-2', 'rush-1'];
+    const actions: GameAction[] = [
+      {
+        actionId: 'bid',
+        type: 'SUBMIT_RUSH_BID',
+        payload: { pass: false, goodsBid: 13, serviceBid: 0 },
+      },
+      {
+        actionId: 'wave',
+        type: 'FULFILL_BATCH_ORDERS',
+        payload: {
+          orderIds,
+          picks: [
+            { slotId: 'A-2-01', quantity: 9 },
+            { slotId: 'C-1-01', quantity: 2 },
+          ],
+        },
+      },
+      { actionId: 'settle', type: 'SETTLE_EVENING', payload: {} },
+    ];
+    for (const action of actions) {
+      const result = dispatchAction(file.state, action);
+      if (!result.ok) throw new Error(result.error.message);
+      file.state = result.nextState as SaveFileV2['state'];
+    }
+    expect(adapter.importJson(adapter.exportJson(file))).toEqual(file);
+    expect(adapter.load()).toEqual(file);
+    const tampered = JSON.stringify(file, (key, value) =>
+      key === 'orderIds' ? ['rush-1', 'rush-1'] : value,
+    );
+    expect(() => adapter.importJson(tampered)).toThrow('ERR_INVALID_BATCH');
+  });
   it('读写、清除与跨实例 JSON 导出导入完整保留双仓状态与流水', () => {
     const { adapter, file } = setup();
     expect(adapter.load()).toBeNull();

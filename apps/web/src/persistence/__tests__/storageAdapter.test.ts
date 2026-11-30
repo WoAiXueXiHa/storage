@@ -21,6 +21,27 @@ function setup() {
 }
 
 describe('本地存档边界', () => {
+  it('经典存档接受波次单号数组与拣货清单，拒绝非字符串单号', async () => {
+    const { adapter } = setup();
+    const result = dispatchAction(createInitialState(456), {
+      type: 'FULFILL_BATCH_ORDERS',
+      actionId: 'wave',
+      payload: {
+        orderIds: ['order-1-1', 'order-1-2'],
+        picks: [
+          { slotId: 'A-2-01', quantity: 4 },
+          { slotId: 'B-1-01', quantity: 3 },
+        ],
+      },
+    });
+    if (!result.ok) throw new Error(result.error.message);
+    const file: SaveFile = { formatVersion: 1, seed: 456, state: result.nextState };
+    expect(await adapter.importJson(adapter.exportJson(file))).toEqual(file);
+    const malformed = JSON.stringify(file, (key, value) =>
+      key === 'orderIds' ? ['order-1-1', 2] : value,
+    );
+    await expect(adapter.importJson(malformed)).rejects.toThrow('orderIds');
+  });
   it('读写和清除当前存档', async () => {
     const { adapter, file } = setup();
     expect(await adapter.load()).toBeNull();
