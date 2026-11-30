@@ -27,6 +27,8 @@ const summaryFields = {
   penalties: '订单违约金',
 } as const;
 const parkFields = {
+  desiccantSpend: '生石灰支出',
+  maintenanceFees: '家电除潮维护费',
   inspectionSpend: '质检费',
   supplierCompensation: '供应商退款与补偿',
   qualityPenalties: '客户质量索赔',
@@ -170,6 +172,12 @@ export function Bill({
           <dt>安全合规 · 温控错放 / FIFO 提醒 / 月台滞留</dt>
           <dd>
             {l.temperatureViolations} 次 / {s.fifoViolations} 次 / {l.stagingBatches} 批
+          </dd>
+        </div>
+        <div>
+          <dt>互容冲突 / 超湿受损货格</dt>
+          <dd>
+            {l.compatibilityViolations} 格 / {l.humidityViolations} 格
           </dd>
         </div>
         <div>

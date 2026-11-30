@@ -6,6 +6,7 @@ export const money = (amount: number) => '¥' + amount.toLocaleString('zh-CN');
 export const zones = { ambient: 'A 常温', chilled: 'B 冷藏', heavy: 'C 重型' };
 export const trends = { up: '↑', flat: '→', down: '↓' };
 export const warningText: Record<PutawayWarning, string> = {
+  WARN_INCOMPATIBLE_ADJACENT: '邻格有串味或结露风险，可用空格或瓶装饮料隔离',
   WARN_CHILLED_MISPLACED: '生鲜错放，过夜保质期将加速衰减',
   WARN_RACK_COST_SUBOPTIMAL: '占用高费率货架，日结将收取运维费',
 };

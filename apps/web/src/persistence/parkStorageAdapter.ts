@@ -48,6 +48,7 @@ function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fi
       Array.isArray(v) && v.every((pick) => matches(pick, { batchId: id, quantity: positive }));
   switch (type) {
     case 'ENTER_BIDDING':
+    case 'APPLY_DESICCANT':
     case 'QUICK_PUTAWAY':
     case 'SETTLE_EVENING':
     case 'SLEEP_NEXT_DAY':
@@ -57,6 +58,8 @@ function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fi
       return purchase;
     case 'INSPECT_BATCH':
       return { batchId: id, mode: member(['sample', 'full']) };
+    case 'SET_VENTILATION':
+      return { mode: member(['ventilate', 'seal']) };
     case 'PUTAWAY':
       return { batchId: id, slotId, quantity: positive };
     case 'FULFILL_ORDER':

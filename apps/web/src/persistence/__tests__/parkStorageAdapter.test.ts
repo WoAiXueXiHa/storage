@@ -39,6 +39,58 @@ function setup() {
 }
 
 describe('双仓园区存档边界（ParkStorageAdapter）', () => {
+  it('两次切换门窗、投放生石灰与冲突过夜后，次晨快照逐字段重放', () => {
+    const { adapter } = setup();
+    const seed = 59;
+    const actions: GameAction[] = [
+      { actionId: 'open', type: 'SET_VENTILATION', payload: { mode: 'ventilate' } },
+      { actionId: 'seal', type: 'SET_VENTILATION', payload: { mode: 'seal' } },
+      { actionId: 'dry', type: 'APPLY_DESICCANT', payload: {} },
+      {
+        actionId: 'store',
+        type: 'PUTAWAY',
+        payload: { batchId: 'player-initial-snack', quantity: 8, slotId: 'C-1-02' },
+      },
+      { actionId: 'pass', type: 'SUBMIT_RUSH_BID', payload: { pass: true } },
+      { actionId: 'close', type: 'SETTLE_EVENING', payload: {} },
+      { actionId: 'buy', type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 20 } },
+      { actionId: 'sleep', type: 'SLEEP_NEXT_DAY', payload: {} },
+    ];
+    const file: SaveFileV2 = { formatVersion: 2, seed, state: createParkState(seed) };
+    for (const action of actions) {
+      const res = dispatchAction(file.state, action);
+      if (!res.ok) throw Error(res.error.message);
+      file.state = res.nextState as SaveFileV2['state'];
+    }
+    expect(file.state.park.weather).toBe('rainy');
+    expect(file.state.park.humidity.player).toBe(42);
+    expect(file.state.park.ledgers.player[0]).toMatchObject({
+      compatibilityViolations: 1,
+      desiccantSpend: 12,
+    });
+    const loaded = adapter.importJson(adapter.exportJson(file));
+    expect(loaded).toStrictEqual(file);
+    const replay = replayParkActions(
+      seed,
+      {},
+      loaded.state.actionLog.map((e) => e.action),
+    );
+    if (!replay.ok) throw Error(replay.error.message);
+    expect(replay.nextState).toStrictEqual(file.state);
+    for (const [actionIndex, payload] of [
+      [0, { mode: 'ajar' }],
+      [1, { mode: 'seal', extra: true }],
+      [2, { fee: 0 }],
+    ] as const) {
+      const bad = structuredClone(file);
+      Object.assign(bad.state.actionLog[actionIndex]!.action, { payload });
+      expect(() => adapter.importJson(adapter.exportJson(bad))).toThrow('存档结构无效');
+    }
+    const forged = structuredClone(file);
+    forged.state.park.humidity.player = 40;
+    expect(() => adapter.importJson(adapter.exportJson(forged))).toThrow('存档结构无效');
+    expect(adapter.load()).toStrictEqual(file);
+  });
   it('质检、混合波次、S 型市集及次日运单完整往返重放', () => {
     const { adapter } = setup();
     const actions: GameAction[] = [

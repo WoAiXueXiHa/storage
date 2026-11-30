@@ -3,6 +3,9 @@ import {
   createParkState,
   dispatchAction,
   availableCapacitySlots,
+  CRITICAL_HUMIDITY,
+  DESICCANT,
+  OUTDOOR_HUMIDITY,
   previewPutaway,
   previewOutbound,
   outboundTravelFee,
@@ -52,6 +55,7 @@ import { BulletinModal } from './stations/BulletinModal';
 import { SaveControls, downloadJson } from './SaveControls';
 
 const storage = new ParkStorageAdapter();
+const weatherLabels = { sunny: '☀ 晴', cloudy: '☁ 云', rainy: '☂ 雨' };
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function newFile(
@@ -99,6 +103,7 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
             money(e.fee),
         ];
       case 'WARN_CHILLED_MISPLACED':
+      case 'WARN_INCOMPATIBLE_ADJACENT':
       case 'WARN_RACK_COST_SUBOPTIMAL':
         return [warningText[e.type]];
       case 'FIFO_VIOLATION':
@@ -123,6 +128,10 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
   if (action.type === 'RENT_PUBLIC_FORKLIFT')
     notes.push('已租入 ' + action.payload.count + ' 台叉车');
   if (action.type === 'ENTER_BIDDING') notes.push('上午暗标已开始');
+  if (action.type === 'SET_VENTILATION')
+    notes.push(action.payload.mode === 'seal' ? 'A 仓已密封' : 'A 仓已开窗通风');
+  if (action.type === 'APPLY_DESICCANT')
+    notes.push(`已投放生石灰 · 库内湿度 ${r.nextState.park!.humidity.player}%`);
   return [...new Set(notes)].join(' · ');
 }
 
@@ -271,6 +280,8 @@ function Game({
   const wh = state.warehouses.player!;
   const fleet = park.fleets.player;
   const cap = availableCapacitySlots(fleet);
+  const canAdjustHumidity = park.phase === 'morning' || park.phase === 'dispatch';
+  const humid = park.humidity.player > CRITICAL_HUMIDITY;
   const openOrders = useMemo(() => wh.orders.filter((o) => o.status === 'open'), [wh.orders]);
 
   const [overlay, setOverlay] = useState<ActiveOverlay>(null);
@@ -766,6 +777,36 @@ function Game({
               </b>
             </div>
           </div>
+          <div className="hud-weather" aria-label="室外天气与湿度">
+            <span>
+              今日 {weatherLabels[park.weather]} {OUTDOOR_HUMIDITY[park.weather]}%
+            </span>
+            <span>
+              明日 {weatherLabels[park.tomorrowWeather]} {OUTDOOR_HUMIDITY[park.tomorrowWeather]}%
+            </span>
+          </div>
+          <details className="hud-humidity">
+            <summary className={humid ? 'humidity-alert' : ''}>
+              {humid ? '⚠ 超湿' : '库内湿度'} {park.humidity.player}% ·{' '}
+              {park.ventilation.player === 'seal' ? '密封' : '通风'}
+            </summary>
+            <fieldset disabled={!canAdjustHumidity} aria-label="A 仓湿度调控">
+              {(['ventilate', 'seal'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={park.ventilation.player === mode}
+                  onClick={() => act({ type: 'SET_VENTILATION', payload: { mode } })}
+                >
+                  {mode === 'ventilate' ? '通风' : '密封'}
+                </button>
+              ))}
+              <button type="button" onClick={() => act({ type: 'APPLY_DESICCANT', payload: {} })}>
+                生石灰 -{DESICCANT.reduction}% · {money(DESICCANT.fee)}
+              </button>
+            </fieldset>
+            {!canAdjustHumidity && <small>早间或发运时可调控</small>}
+          </details>
           <div className="hud-row-actions">
             <button type="button" onClick={() => openDesk(0)}>
               账簿

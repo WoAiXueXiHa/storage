@@ -714,6 +714,8 @@ export function ParkScene({
         })}
       </div>
 
+      {state.park.weather === 'rainy' && <div className="scene-rain" aria-hidden="true" />}
+
       {/* 场景悬浮交互提示（不遮挡底部热键栏与抱箱微控条） */}
       {overlay === null && (
         <div className={'scene-notes ' + (heldBatch ? 'with-carry' : '')}>

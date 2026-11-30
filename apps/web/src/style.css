@@ -379,6 +379,16 @@ kbd {
   background: rgba(231, 70, 54, 0.25);
 }
 
+.world-slot.putaway-mode.slot-conflict {
+  border: 3px dashed #ffbd4b;
+  background: rgba(183, 91, 12, 0.32);
+  box-shadow: 0 0 0 2px #6b310b;
+}
+
+.world-slot.target-focus.slot-conflict {
+  z-index: 900;
+}
+
 .world-slot.pick-mode.slot-match {
   border: 2px solid #f7c756;
   background: rgba(247, 199, 86, 0.16);
@@ -500,6 +510,18 @@ kbd {
   background: #fde8e3;
   color: #821810;
   border: 2px solid #d43b2c;
+}
+
+.slot-tip-bubble.conflict {
+  background: #fff0ca;
+  border: 2px solid #a75812;
+  color: #592f0d;
+}
+
+.slot-tip-bubble.conflict small {
+  display: block;
+  max-width: 17em;
+  white-space: normal;
 }
 
 .slot-fx-added .slot-crate-wrap {
@@ -957,6 +979,79 @@ kbd {
 }
 
 /* 右上角紧凑星露谷暖木 HUD */
+.scene-rain {
+  position: absolute;
+  inset: -28px -38px;
+  pointer-events: none;
+  background-image: linear-gradient(
+    114deg,
+    transparent 48%,
+    rgba(200, 227, 245, 0.32) 49% 51%,
+    transparent 52%
+  );
+  background-size: 38px 28px;
+  animation: park-rain 0.42s steps(7) infinite;
+}
+
+@keyframes park-rain {
+  to {
+    transform: translate(-38px, 28px);
+  }
+}
+
+.hud-weather,
+.hud-humidity fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.hud-weather,
+.hud-humidity {
+  font-size: 12px;
+}
+
+.hud-humidity summary {
+  width: fit-content;
+  cursor: pointer;
+  padding: 2px 6px;
+  background: #f8e6bb;
+  border: 1px solid var(--wood-mid);
+  border-radius: 4px;
+  font-weight: bold;
+}
+
+.hud-humidity .humidity-alert {
+  color: white;
+  background: #a22e20;
+  animation: humidity-warning 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes humidity-warning {
+  to {
+    background: #7a2117;
+    box-shadow: 0 0 0 2px #e59a78;
+  }
+}
+
+.hud-humidity fieldset {
+  margin: 5px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.hud-humidity button {
+  padding: 3px 6px;
+  font-size: inherit;
+}
+
+.hud-humidity button[aria-pressed='true'] {
+  background: var(--wood-dark);
+  color: #fff0cc;
+}
+
 .hud-corner {
   position: fixed;
   top: 10px;
@@ -1281,6 +1376,34 @@ kbd {
     0 6px 0 rgba(40, 22, 9, 0.78),
     0 16px 34px rgba(0, 0, 0, 0.48);
   overflow: hidden;
+}
+
+/* 宽屏夹板随状态盒的实际高度排布，展开湿度控件时仍能看到夹板标题。 */
+@media (min-width: 681px) {
+  .park-app[data-routing] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    justify-items: end;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .park-app[data-routing] > .scene {
+    position: absolute;
+    inset: 0;
+  }
+
+  .park-app[data-routing] > .hud-corner,
+  .park-app[data-routing] > .clipboard-panel {
+    position: relative;
+    inset: auto;
+  }
+
+  .park-app[data-routing] > .clipboard-panel {
+    grid-row: 2;
+    max-height: none;
+    min-height: 0;
+  }
 }
 
 .clipboard-clip {

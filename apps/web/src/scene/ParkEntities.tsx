@@ -29,7 +29,7 @@ import {
   type fleetRenderSnapshot,
   type getProjectedSlot,
 } from './fleetTraffic';
-import { money } from '../ui';
+import { money, warningText } from '../ui';
 import { SLOT_WORLD_MAP } from './parkWorld';
 
 export function Sprite({
@@ -377,6 +377,8 @@ export const ParkEntities = memo(function ParkEntities({
           (!pickingOrderDemand || (pickingOrderDemand.get(batch.skuId) ?? 0) > 0);
         const isTargetPutaway = activePutawaySlot === layout.id;
         const putawayOk = isTargetPutaway && putawayPreview?.ok;
+        const conflictingSlots = putawayPreview?.ok ? putawayPreview.conflictingSlotIds : undefined;
+        const conflictTarget = isTargetPutaway && !!conflictingSlots;
         const putawayBad = isTargetPutaway && putawayPreview && !putawayPreview.ok;
         const fx = slotFx[layout.id];
         const isExpiring = batch?.remainingDays === 1;
@@ -390,6 +392,7 @@ export const ParkEntities = memo(function ParkEntities({
           isTargetPutaway ? 'target-focus' : '',
           putawayOk ? 'slot-legal' : '',
           putawayBad ? 'slot-illegal' : '',
+          conflictTarget || conflictingSlots?.includes(layout.id) ? 'slot-conflict' : '',
           pick ? 'slot-picked' : '',
           isDemandMatch ? 'slot-match' : '',
           isRecommended ? 'slot-fifo' : '',
@@ -462,10 +465,20 @@ export const ParkEntities = memo(function ParkEntities({
             {pick && <span className="slot-pick-tag">拣×{pick.quantity}</span>}
 
             {isTargetPutaway && putawayPreview && (
-              <span className={'slot-tip-bubble ' + (putawayPreview.ok ? 'ok' : 'bad')}>
+              <span
+                className={
+                  'slot-tip-bubble ' +
+                  (conflictTarget ? 'conflict' : putawayPreview.ok ? 'ok' : 'bad')
+                }
+              >
                 {putawayPreview.ok
                   ? `${layout.id} · 往返 ${putawayPreview.steps} 步 · ${money(putawayPreview.fee)} [点击 / E]`
                   : `${layout.id} · ${putawayPreview.error.message}`}
+                {conflictTarget && (
+                  <small>
+                    {warningText.WARN_INCOMPATIBLE_ADJACENT}（{conflictingSlots.join('、')}）
+                  </small>
+                )}
               </span>
             )}
           </button>
