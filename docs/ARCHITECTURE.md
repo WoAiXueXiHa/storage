@@ -83,7 +83,7 @@
   - `ambient` / `chilled` 商品：`1` 元/步；
   - `heavy` 商品：`2` 元/步；
   - 上架成本 = `singleWaySteps(slot) * 2 * sku.handlingCostPerStep`；
-  - 一次出库拣选成本 = `tripSteps(usedSlots) * max(usedSkus.handlingCostPerStep)`。
+  - 一次出库的搬运费 = `tripSteps(usedSlots) * max(usedSkus.handlingCostPerStep)`。波次发运另收第 3.5 节的播种分拣费。
 - 上架预览的 `path` 与出库预览的 `tripPath` 均返回从 Dock 出发、沿通道作业后回到 Dock 的折线点序列。相邻点的曼哈顿距离之和等于预览步数。
 - 按单配货的草稿预览允许少拣，用已选数量和订单单价估算当前清单的营收，预计净额扣除本趟拣选费。只有逐项配齐后才能提交并结算整单。
 
@@ -111,10 +111,10 @@
 
 1. **标准采购（`BUY_STANDARD`）**：按当日市场采购价付款，生成在途采购单 `PurchaseOrder`（`arrivalDay = state.day + sku.leadTimeDays`）；到货当天早上自动转入月台暂存区 `staging`。
 2. **应急现货采购（`BUY_SPOT`）**：按当日应急现货价（约当日采购价 × `1.35` 向上取整）付款，**立即进入月台暂存区 `staging`**，用于紧急补缺防卡死。
-3. **出库通道 A — 客户订单（`FULFILL_ORDER`）**：
-   - 玩家指定一张未完成订单 `orderId` 与手动挑选的货位拣货清单 `picks: Array<{ slotId, quantity }>`；
-   - 校验所有订单需求项数量**精确凑齐**、所选货位库存足够；
-   - 扣减货位库存（扣光则清空该格），计算 `tripSteps` 与拣选费，发放订单货款并扣除拣选费；
+3. **出库通道 A — 按单摘果（`FULFILL_ORDER`）与波次合单播种（`FULFILL_BATCH_ORDERS`）**：
+   - 按单指定一张开放订单。波次指定 2～3 张互不重复的开放订单，可混选老单和中标急单。数量越界或单号重复返回 `ERR_INVALID_BATCH`，再按单号顺序检查订单是否存在、是否开放。
+   - 玩家手动指定 `picks: Array<{ slotId, quantity }>`，按 SKU 合并需求后必须精确配齐，在架库存须充足。草稿可少拣，营收按所选订单及其品项行顺序逐行分摊。配齐后发放全部所选订单货款，一次扣货并完成这些订单。
+   - 波次分拣费 `sortingFee = 6 * (orderIds.length - 1)`，总拣选费 `fee = tripSteps * maxRate + sortingFee`。按单与自由市场的分拣费为 0，严格预览可读取该字段，并保留原有的可枚举字段。近门小单节省的步数可能抵不过分拣费，重轻混拣则全程按最高费率收费。
    - **FIFO 审计**：同一 SKU 优先取剩余保质期最短的批次（FEFO）。剩余保质期相等或均为 `null` 时，优先取入库日更早的批次（FIFO）。若拣货后仍有优先级更高的在架余货，则为该 SKU 记录一次 `FIFO_VIOLATION` 事件计入当日统计，出库照常结算。
 4. **出库通道 B — 市场自由出售（`SELL_TO_MARKET`）**：
    - 玩家手动挑选任意 1 个或多个货位批次 `picks: Array<{ slotId, quantity }>`，按当日市场收购价直接卖出；
@@ -184,6 +184,7 @@
    - 中标方的 `orders` 立即追加该急单（单价折算使整单营收精确等于中标 `totalBid`），随后自动切入 `dispatch`，并判定 B 仓今日是否缺车/缺货从而挂出 `neighbor.activeRequest`。
 3. **`dispatch`（白天：手动配货派车 + 外租亭保底 / 敲 B 仓窗双向协商）**
    - 可执行 `PUTAWAY`、`QUICK_PUTAWAY`、`FULFILL_ORDER`（默认手动点格配货，前端提供只读 `recommendFifoPicks` 可选高亮开关）、`BUY_SPOT`（门口现货）、`SELL_TO_MARKET`（门口自由市集）、`RENT_PUBLIC_FORKLIFT`（门口保底 ¥100 租 1 台车）、`NEGOTIATE_NEIGHBOR`、`RESPOND_NEIGHBOR_REQUEST`；
+   - 白天也可执行 `FULFILL_BATCH_ORDERS`。波次运力格为各单 `calculateOrderWorkload` 之和，受同一设备安全上限约束。整波只记 `pickingTrips += 1`，按合并路线累计步数。只读的 `recommendBatchFifoPicks` 给出合并需求的 FEFO/FIFO 推荐；`compareBatchPicking` 仅比较显式传入的完整清单与按所选顺序从剩余库存分别拣货的费用和步数，缺货或清单无效时返回 `null`。界面在手工清单未配齐时可传入推荐清单并标明为参考预估。
    - 准备发车收班时触发 `SETTLE_EVENING`（**硬闸门 2**）。
 4. **`evening`（晚上：傍晚发车结账弹流水 → 晚间提前订货 → 打烊进次日）**
    - `SETTLE_EVENING` 执行当日最终营业结算（A/B 双仓当日到期未发订单违约、双方叉车作业/闲置费、房租与货架运维费、月台滞留费、保质期衰减报废，生成完整 `ParkDayLedger` 与 `DaySummary`，B 仓执行当日履约与自动运营），进入 `evening` 晚间订货窗口；
