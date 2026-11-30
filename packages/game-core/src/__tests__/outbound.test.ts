@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculatePathSteps,
+  calculateRoutePath,
+  calculateRouteSteps,
+  compareRouting,
+  DOCK,
   compareBatchPicking,
   createInitialState,
   dispatchAction,
@@ -10,6 +14,146 @@ import {
 import type { OutboundAction, SlotId, Pick, SkuId } from '../index.js';
 import { end, freezeDeep, player, rejected, step } from './helpers.js';
 import { order } from './park-fixtures.js';
+
+describe('S 型穿越与折返', () => {
+  it.each([
+    [['A-2-05'], 8, 8],
+    [['A-1-05', 'B-1-05'], 22, 26],
+    [['A-1-01', 'B-1-01'], 22, 18],
+    [['A-1-05', 'B-1-05', 'C-1-05'], 34, 38],
+    [['A-1-05', 'A-2-05', 'B-1-05', 'C-1-05'], 36, 44],
+  ] as const)('%j：穿越 %i，折返 %i', (ids, sShapeSteps, returnSteps) => {
+    const warehouse = player(createInitialState(1));
+    const slots = ids.map((id) => warehouse.slots[id]).reverse();
+    const path = calculateRoutePath(slots, 's-shape');
+    expect([path[0], path.at(-1)]).toEqual([DOCK, DOCK]);
+    expect(path.slice(1).every((p, i) => (p.x === path[i]!.x) !== (p.y === path[i]!.y))).toBe(true);
+    expect(path.some((p) => p.y === 5)).toBe(ids.length > 1);
+    expect(calculatePathSteps(path)).toBe(sShapeSteps);
+    expect(calculateRouteSteps(slots)).toBe(returnSteps);
+    expect(compareRouting(slots)).toEqual({
+      returnSteps,
+      sShapeSteps,
+      savedSteps: returnSteps - sShapeSteps,
+      recommended: sShapeSteps < returnSteps ? 's-shape' : 'return',
+    });
+  });
+  it('空路线拒绝穿越', () => expect(() => calculateRoutePath([], 's-shape')).toThrow(RangeError));
+});
+
+describe('月台直发', () => {
+  const state = createInitialState(1);
+  const w = player(state);
+  const snack = w.staging[0]!;
+  w.orders = [order('solo', 'snack', 8), order('drink', 'drink', 1)];
+  const picks = [{ batchId: snack.batchId, quantity: 8 }];
+  const solo = {
+    type: 'FULFILL_ORDER',
+    actionId: 'solo',
+    payload: { picks: [], orderId: 'solo', stagingPicks: picks },
+  } as const;
+  it('整批直发只付分拨费，清空批次，不进巷道', () => {
+    expect(previewOutbound(state, solo)).toMatchObject({
+      ok: true,
+      tripPath: [DOCK],
+      tripSteps: 0,
+      fee: 3,
+      crossDockFee: 3,
+    });
+    expect(player(step(state, solo)).staging).toEqual(w.staging.slice(1));
+  });
+  it('波次混拣的货架步费、分拣费和越库费分别计费', () => {
+    const batch = {
+      type: 'FULFILL_BATCH_ORDERS',
+      actionId: 'batch',
+      payload: {
+        orderIds: ['solo', 'drink'],
+        picks: [{ slotId: 'A-2-01', quantity: 1 }],
+        stagingPicks: picks,
+        routing: 's-shape',
+      },
+    } as const;
+    expect(previewOutbound(state, batch)).toMatchObject({
+      tripSteps: 4,
+      sortingFee: 6,
+      crossDockFee: 3,
+      fee: 13,
+      revenue: 225,
+    });
+    expect(
+      compareBatchPicking(state, batch.payload.orderIds, batch.payload.picks, 's-shape', picks),
+    ).toMatchObject({
+      soloSteps: 4,
+      soloFee: 7,
+      batchSteps: 4,
+      batchTravelFee: 4,
+      batchTotalFee: 13,
+      savedFee: -6,
+    });
+    expect(player(step(state, batch)).orders.every((o) => o.status === 'fulfilled')).toBe(true);
+  });
+  it('越库重货不提高货架步费，部分发运留原批号，审计在架余货', () => {
+    const s = createInitialState(1),
+      wh = player(s);
+    const oil = { ...wh.slots['C-1-01'].batch!, batchId: 'dock-oil', remainingDays: 30 };
+    wh.staging.push(oil);
+    wh.orders = [
+      {
+        ...order('mixed'),
+        items: [...order('a', 'oil', 1).items, ...order('b', 'drink', 1).items],
+      },
+    ];
+    const mixed = {
+      type: 'FULFILL_ORDER',
+      actionId: 'mix',
+      payload: {
+        orderId: 'mixed',
+        picks: [{ slotId: 'A-2-01', quantity: 1 }],
+        stagingPicks: [{ batchId: oil.batchId, quantity: 1 }],
+      },
+    } as const;
+    expect(previewOutbound(s, mixed)).toMatchObject({
+      tripSteps: 4,
+      fee: 7,
+      fifoViolations: ['oil'],
+    });
+    expect(player(step(s, mixed)).staging.at(-1)).toEqual({ ...oil, quantity: 3 });
+  });
+  it('命令快照深拷贝月台清单，并省略未赋值的可选键', () => {
+    const staged = picks.map((p) => ({ ...p }));
+    const next = step(state, {
+      ...solo,
+      payload: { ...solo.payload, stagingPicks: staged, routing: undefined },
+    });
+    staged[0]!.quantity = 1;
+    const logged = next.actionLog.at(-1)!.action.payload;
+    expect(logged).toStrictEqual({
+      orderId: 'solo',
+      picks: [],
+      stagingPicks: [{ batchId: snack.batchId, quantity: 8 }],
+    });
+    const market = step(state, {
+      type: 'SELL_TO_MARKET',
+      payload: { picks: [{ slotId: 'C-1-01', quantity: 1 }], routing: undefined },
+    });
+    expect(Object.keys(market.actionLog[0]!.action.payload)).toEqual(['picks']);
+  });
+  it('逐项拒绝重复、非正整数、缺失、超量、空清单及非法路线', () => {
+    for (const [stagingPicks, code] of [
+      [[...picks, ...picks], 'ERR_DUPLICATE_BATCH'],
+      [[{ batchId: snack.batchId, quantity: 0.5 }], 'ERR_INVALID_QUANTITY'],
+      [[{ batchId: 'unknown', quantity: 1 }], 'ERR_BATCH_NOT_FOUND'],
+      [[{ batchId: snack.batchId, quantity: 9 }], 'ERR_INSUFFICIENT_STOCK'],
+      [[], 'ERR_EMPTY_PICKS'],
+    ] as const)
+      rejected(state, { ...solo, payload: { ...solo.payload, stagingPicks } }, code);
+    rejected(
+      state,
+      { ...solo, payload: { ...solo.payload, routing: 'invalid' as never } },
+      'ERR_INVALID_ROUTING',
+    );
+  });
+});
 
 describe('订单与自由市场出库', () => {
   it('未配齐时显示已拣货物的路径、费用和订单净额，同时拒绝提交', () => {

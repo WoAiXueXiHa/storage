@@ -1,5 +1,5 @@
 import { activeWarehouse, failure } from '../state.js';
-import { outbound, resolveOutboundOrders } from '../rules/outbound.js';
+import { outbound, resolveOutboundOrders, ordersRevenue } from '../rules/outbound.js';
 import { putaway, quickPutaway } from '../rules/storage.js';
 import { calculateOrderWorkload, availableCapacitySlots } from './workload.js';
 import type {
@@ -52,17 +52,55 @@ export function parkOutbound(state: GameState, action: OutboundAction): ActionRe
     return failure('ERR_INSUFFICIENT_CAPACITY', '剩余叉车班次不足');
   const result = outbound(state, action);
   if (!result.ok) return result;
-  const units = action.payload.picks.reduce((n, p) => n + p.quantity, 0);
+  const stagingPicks = action.type === 'SELL_TO_MARKET' ? [] : (action.payload.stagingPicks ?? []);
+  const wh = activeWarehouse(state);
+  const lots = [
+    ...action.payload.picks.map((p) => ({
+      batch: wh.slots[p.slotId].batch!,
+      quantity: p.quantity,
+    })),
+    ...stagingPicks.map((p) => ({
+      batch: wh.staging.find((b) => b.batchId === p.batchId)!,
+      quantity: p.quantity,
+    })),
+  ];
+  const lotQuality = { ...park.lotQuality };
+  let shippedDefects = 0;
+  let units = 0;
+  for (const { batch, quantity } of lots) {
+    units += quantity;
+    const quality = lotQuality[batch.batchId];
+    if (!quality) continue;
+    const defects = Math.ceil((quality.hiddenDefects * quantity) / batch.quantity);
+    shippedDefects += defects;
+    if (quantity === batch.quantity) delete lotQuality[batch.batchId];
+    else lotQuality[batch.batchId] = { ...quality, hiddenDefects: quality.hiddenDefects - defects };
+  }
+  const claim = Math.round(shippedDefects * (ordersRevenue(resolved.orders) / units) * 2.5);
+  const shipped = activeWarehouse(result.nextState);
   const fleets = {
     ...park.fleets,
     [owner]: { ...fleet, usedWorkloadSlots: fleet.usedWorkloadSlots + workload },
   };
   return {
     ...result,
-    nextState: recordActivity({ ...result.nextState, park: { ...park, fleets } }, owner, {
-      handledUnits: units,
-      pickedUnits: units,
-      pickingTrips: 1,
-    }),
+    nextState: recordActivity(
+      {
+        ...result.nextState,
+        warehouses: {
+          ...result.nextState.warehouses,
+          [owner]: { ...shipped, cash: shipped.cash - claim },
+        },
+        park: { ...park, fleets, lotQuality },
+      },
+      owner,
+      {
+        qualityPenalties: claim,
+        crossDockBatches: stagingPicks.length,
+        handledUnits: units,
+        pickedUnits: units,
+        pickingTrips: 1,
+      },
+    ),
   };
 }

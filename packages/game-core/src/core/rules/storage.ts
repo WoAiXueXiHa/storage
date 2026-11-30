@@ -1,3 +1,4 @@
+import { transferLotQuality } from '../park/quality.js';
 import { SKUS } from '../../config/skus.js';
 import { calculatePathSteps, calculateTripPath, calculateSingleWaySteps } from '../pathing.js';
 import { activeWarehouse, failure, positiveQuantity, warehouseResult } from '../state.js';
@@ -113,5 +114,16 @@ export function putaway(state: GameState, payload: PutawayPayload): ActionResult
       totalSteps: warehouse.dailyActivity.totalSteps + steps,
     },
   };
-  return warehouseResult(state, nextWarehouse, events);
+  const park = state.park;
+  const next =
+    park && shelfBatch.batchId !== batchId
+      ? {
+          ...state,
+          park: {
+            ...park,
+            lotQuality: transferLotQuality(park.lotQuality, batch, shelfBatch.batchId, quantity),
+          },
+        }
+      : state;
+  return warehouseResult(next, nextWarehouse, events);
 }

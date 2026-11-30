@@ -1,4 +1,5 @@
 export const ECONOMY = {
+  crossDockFeePerBatch: 3,
   initialCash: 1500,
   batchMaxOrders: 3,
   batchSortingFeePerExtraOrder: 6,

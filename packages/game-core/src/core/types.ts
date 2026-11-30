@@ -164,7 +164,19 @@ export interface NeighborObservation {
   mood: 'friendly' | 'neutral' | 'cold';
   activeRequest: NeighborHelpRequest | null;
 }
+export type ManifestTag = 'clean' | 'bumpy' | 'damp';
+export type InspectionMode = 'sample' | 'full';
+export interface LotQuality {
+  tag: ManifestTag;
+  hiddenDefects: number;
+  sampleDetects: boolean;
+  inspected: boolean;
+}
 export interface ParkDailyActivity {
+  inspectionSpend: number;
+  supplierCompensation: number;
+  qualityPenalties: number;
+  crossDockBatches: number;
   handledUnits: number;
   pickedUnits: number;
   pickingTrips: number;
@@ -214,6 +226,8 @@ export interface ParkState {
   rushOrder: RushOrder;
   neighbor: NeighborState;
   marketRngState: number;
+  envRngState: number;
+  lotQuality: Record<string, LotQuality>;
   fleets: Record<ParkWarehouseId, FleetDayState>;
   activity: Record<ParkWarehouseId, ParkDailyActivity>;
   openingNetWorth: Record<ParkWarehouseId, number>;
@@ -255,11 +269,24 @@ interface PurchasePayload {
 
 export type PurchaseAction =
   Command<'BUY_STANDARD', PurchasePayload> | Command<'BUY_SPOT', PurchasePayload>;
+export type RoutingPolicy = 'return' | 's-shape';
+export interface StagingPick {
+  readonly batchId: string;
+  readonly quantity: number;
+}
+interface ShelfShipment {
+  picks: readonly Pick[];
+  routing?: RoutingPolicy;
+}
+interface OrderShipment extends ShelfShipment {
+  stagingPicks?: readonly StagingPick[];
+}
 export type OutboundAction =
-  | Command<'FULFILL_ORDER', { orderId: string; picks: readonly Pick[] }>
-  | Command<'FULFILL_BATCH_ORDERS', { orderIds: readonly string[]; picks: readonly Pick[] }>
-  | Command<'SELL_TO_MARKET', { picks: readonly Pick[] }>;
+  | Command<'FULFILL_ORDER', OrderShipment & { orderId: string }>
+  | Command<'FULFILL_BATCH_ORDERS', OrderShipment & { orderIds: readonly string[] }>
+  | Command<'SELL_TO_MARKET', ShelfShipment>;
 export type ParkAction =
+  | Command<'INSPECT_BATCH', { batchId: string; mode: InspectionMode }>
   | Command<'QUICK_PUTAWAY', Record<string, never>>
   | Command<'ENTER_BIDDING', Record<string, never>>
   | Command<
@@ -299,12 +326,21 @@ export type DomainEvent =
       revenue: number;
       tripSteps: number;
       sortingFee: number;
+      crossDockFee?: number;
       fee: number;
     }
   | { type: 'MARKET_SALE'; revenue: number; tripSteps: number; fee: number }
   | { type: 'DAY_ENDED'; summary: DaySummary };
 
 export type ParkEvent =
+  | {
+      type: 'BATCH_INSPECTED';
+      batchId: string;
+      mode: InspectionMode;
+      defectsFound: number;
+      refund: number;
+      bonus: number;
+    }
   | { type: 'RUSH_AWARDED'; winner: ParkWarehouseId | null; totalBid: number | null }
   | {
       type: 'NEIGHBOR_COUNTER' | 'NEIGHBOR_DEAL' | 'NEIGHBOR_REFUSED';
@@ -312,6 +348,10 @@ export type ParkEvent =
       price: number;
     };
 export type ActionErrorCode =
+  | 'ERR_DUPLICATE_BATCH'
+  | 'ERR_INVALID_ROUTING'
+  | 'ERR_ALREADY_INSPECTED'
+  | 'ERR_INVALID_INSPECTION_MODE'
   | 'ERR_WRONG_PHASE'
   | 'ERR_BID_INVALID'
   | 'ERR_STAGING_EMPTY'

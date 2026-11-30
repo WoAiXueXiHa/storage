@@ -29,6 +29,8 @@ import {
 } from './neighbor.js';
 import { parkPutaway, parkOutbound, recordActivity } from './operations.js';
 
+import { cleanLot, drawLotQuality, inspectBatch } from './quality.js';
+
 const owners = ['player', 'rival-b'] as const;
 export function initializePark(
   classic: GameState,
@@ -60,6 +62,14 @@ export function initializePark(
     market: day.market,
     park: {
       seed,
+      envRngState: ((seed >>> 0) ^ 0x9e3779b9) >>> 0,
+      lotQuality: Object.fromEntries(
+        Object.values(warehouses).flatMap((w) =>
+          [...w.staging, ...Object.values(w.slots).flatMap((s) => (s.batch ? [s.batch] : []))].map(
+            (b) => [b.batchId, cleanLot(false)],
+          ),
+        ),
+      ),
       phase: 'morning',
       marketRngState: day.marketRngState,
       rushOrder: day.rushOrder,
@@ -169,7 +179,8 @@ function settle(state: GameState): ActionResult {
   const next = operateNeighbor(state),
     park = next.park!,
     warehouses = { ...next.warehouses },
-    ledgers = { ...park.ledgers };
+    ledgers = { ...park.ledgers },
+    lotQuality = { ...park.lotQuality };
   const events: DomainEvent[] = [];
   for (const id of owners) {
     const w = warehouses[id]!,
@@ -196,11 +207,18 @@ function settle(state: GameState): ActionResult {
     };
     ledgers[id] = [...ledgers[id], ledger];
     warehouses[id] = closed;
+    for (const slot of Object.values(w.slots)) {
+      if (slot.batch && !closed.slots[slot.id].batch) delete lotQuality[slot.batch.batchId];
+    }
+    for (const batch of w.staging) {
+      if (!closed.staging.some((b) => b.batchId === batch.batchId))
+        delete lotQuality[batch.batchId];
+    }
     if (id === 'player') events.push({ type: 'DAY_ENDED', summary });
   }
   return {
     ok: true,
-    nextState: { ...next, warehouses, park: { ...park, ledgers, phase: 'evening' } },
+    nextState: { ...next, warehouses, park: { ...park, lotQuality, ledgers, phase: 'evening' } },
     events,
   };
 }
@@ -233,6 +251,8 @@ function sleep(state: GameState): ActionResult {
   const next = closePurchases(restockNeighbor(state), 'rival-b'),
     park = next.park!,
     day = state.day + 1;
+  let envRngState = park.envRngState;
+  const lotQuality = { ...park.lotQuality };
   const generated = generateParkDay(day, park.marketRngState);
   const warehouses = { ...next.warehouses },
     openingNetWorth = { ...park.openingNetWorth };
@@ -241,6 +261,11 @@ function sleep(state: GameState): ActionResult {
     openingNetWorth[id] = park.ledgers[id].at(-1)!.netWorth;
     const { nextWarehouse, arrivals } = receiveMorning(warehouses[id]!, day, generated.orders[id]);
     warehouses[id] = nextWarehouse;
+    for (const batch of arrivals) {
+      const draw = drawLotQuality(envRngState, batch.quantity);
+      lotQuality[batch.batchId] = draw.quality;
+      envRngState = draw.envRngState;
+    }
     if (id === 'player')
       events.push(...arrivals.map((batch) => ({ type: 'BATCH_RECEIVED' as const, batch })));
   }
@@ -255,6 +280,8 @@ function sleep(state: GameState): ActionResult {
         ...park,
         phase: 'morning',
         openingNetWorth,
+        envRngState,
+        lotQuality,
         marketRngState: generated.marketRngState,
         rushOrder: generated.rushOrder,
         fleets: { player: freshFleet(), 'rival-b': freshFleet() },
@@ -279,6 +306,10 @@ export function executePark(state: GameState, action: GameAction): ActionResult 
         : wrong();
     case 'SUBMIT_RUSH_BID':
       return phase === 'morning' || phase === 'bidding' ? openBids(state, action) : wrong();
+    case 'INSPECT_BATCH':
+      return phase === 'morning' || phase === 'dispatch'
+        ? inspectBatch(state, action.payload.batchId, action.payload.mode)
+        : wrong();
     case 'PUTAWAY':
     case 'QUICK_PUTAWAY':
       return phase === 'morning' || phase === 'dispatch'
@@ -309,7 +340,20 @@ export function executePark(state: GameState, action: GameAction): ActionResult 
       if (action.type === 'BUY_SPOT')
         return {
           ...result,
-          nextState: recordActivity(result.nextState, owner, { spotSpend: spend }),
+          nextState: recordActivity(
+            {
+              ...result.nextState,
+              park: {
+                ...park,
+                lotQuality: {
+                  ...park.lotQuality,
+                  [result.nextState.warehouses[owner]!.staging.at(-1)!.batchId]: cleanLot(true),
+                },
+              },
+            },
+            owner,
+            { spotSpend: spend },
+          ),
         };
       return result;
     }

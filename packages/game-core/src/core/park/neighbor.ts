@@ -29,6 +29,8 @@ import { availableCapacitySlots, calculateFleetFees, calculateOrderWorkload } fr
 import { recordActivity, parkPutaway } from './operations.js';
 import { executePark } from './rules.js';
 
+import { transferLotQuality } from './quality.js';
+
 const rival = 'rival-b';
 function stock(w: WarehouseState, skuId: SkuId) {
   return (
@@ -204,7 +206,7 @@ function transferStock(
   seller: ParkWarehouseId,
   shipment: StockTransfer,
   total: number,
-): ActionResult {
+) {
   const buyer = seller === 'player' ? rival : 'player';
   let source = state.warehouses[seller]!;
   const target = state.warehouses[buyer]!;
@@ -256,6 +258,14 @@ function transferStock(
     quantity: qty,
     receivedDay: state.day,
   }));
+  let lotQuality = next.park!.lotQuality;
+  let defective = false;
+  for (const [i, lot] of lots.entries()) {
+    const id = receipts[i]!.batchId;
+    lotQuality = transferLotQuality(lotQuality, lot.batch, id, lot.quantity);
+    if ((lotQuality[id]?.hiddenDefects ?? 0) > 0) defective = true;
+  }
+  const qualityTrustChange = seller === 'player' && defective ? -25 : 0;
   const warehouses = {
     ...next.warehouses,
     [seller]: { ...source, staging },
@@ -270,11 +280,11 @@ function transferStock(
     },
   };
   const quote = state.market[lots[0]!.batch.skuId];
-  next = recordActivity({ ...next, warehouses }, buyer, {
+  next = recordActivity({ ...next, warehouses, park: { ...next.park!, lotQuality } }, buyer, {
     cooperationSavings: quote.spotPrice * quantity - total,
   });
   next = recordActivity(next, seller, { cooperationSavings: total - quote.marketPrice * quantity });
-  return { ok: true, nextState: next, events };
+  return { ok: true as const, nextState: next, events, qualityTrustChange };
 }
 function validPrice(price: number) {
   return Number.isSafeInteger(price) && price >= 0;
@@ -348,7 +358,14 @@ export function negotiateNeighbor(state: GameState, offer: NeighborOffer): Actio
   }
   const result = transferStock(state, seller, shipment, price * quantity);
   if (!result.ok) return result;
-  return finishTalk(result.nextState, topic, 'NEIGHBOR_DEAL', price, trustChange, result.events);
+  return finishTalk(
+    result.nextState,
+    topic,
+    'NEIGHBOR_DEAL',
+    price,
+    trustChange + result.qualityTrustChange,
+    result.events,
+  );
 }
 export function respondNeighborRequest(state: GameState, response: HelpResponse): ActionResult {
   const topic = 'respond_request';
@@ -361,6 +378,7 @@ export function respondNeighborRequest(state: GameState, response: HelpResponse)
   if (!validPrice(price)) return badPrice();
   if (price > state.warehouses[rival]!.cash) return poor();
   let result: ActionResult;
+  let qualityTrustChange = 0;
   const factor = stockPriceFactor(state);
   // 求助开价为整笔金额。保底渠道和性格决定接受上限。
   const limit =
@@ -388,7 +406,10 @@ export function respondNeighborRequest(state: GameState, response: HelpResponse)
     )
       return failure('ERR_ORDER_MISMATCH', '清单必须配齐邻仓所求商品');
     if (price > limit) return counter(state, topic, limit);
-    result = transferStock(state, 'player', { picks, staged: [] }, price);
+    const transfer = transferStock(state, 'player', { picks, staged: [] }, price);
+    if (!transfer.ok) return transfer;
+    qualityTrustChange = transfer.qualityTrustChange;
+    result = transfer;
   }
   if (!result.ok) return result;
   return finishTalk(
@@ -396,7 +417,7 @@ export function respondNeighborRequest(state: GameState, response: HelpResponse)
     topic,
     'NEIGHBOR_DEAL',
     price,
-    price > limit * 0.8 ? -35 : 25,
+    (price > limit * 0.8 ? -35 : 25) + qualityTrustChange,
     result.events,
   );
 }

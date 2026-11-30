@@ -21,6 +21,10 @@ export function freshTalks(): NeighborState['todayTalks'] {
 }
 export function freshParkActivity(): ParkDailyActivity {
   return {
+    inspectionSpend: 0,
+    supplierCompensation: 0,
+    qualityPenalties: 0,
+    crossDockBatches: 0,
     handledUnits: 0,
     pickedUnits: 0,
     pickingTrips: 0,

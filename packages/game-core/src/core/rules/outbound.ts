@@ -1,7 +1,8 @@
 import { ECONOMY } from '../../config/economy.js';
+import { DOCK } from '../../config/layout.js';
 import { SKUS } from '../../config/skus.js';
 import { orderRevenue } from '../market.js';
-import { calculatePathSteps, calculateTripPath } from '../pathing.js';
+import { calculatePathSteps, calculateRoutePath } from '../pathing.js';
 import { activeWarehouse, failure, positiveQuantity, warehouseResult } from '../state.js';
 import type {
   ActionFailure,
@@ -14,6 +15,8 @@ import type {
   Point,
   SkuId,
   SlotId,
+  StagingPick,
+  RoutingPolicy,
   SlotState,
   WarehouseState,
   Pick,
@@ -24,6 +27,8 @@ export interface OutboundPreview {
   tripPath: Point[];
   tripSteps: number;
   sortingFee: number;
+  crossDockFee: number;
+  routing: RoutingPolicy;
   fee: number;
   revenue: number;
   fifoViolations: SkuId[];
@@ -34,8 +39,12 @@ export interface OutboundDraft extends OutboundPreview {
   net: number;
 }
 
-export function outboundTravelFee(cost: { fee: number; sortingFee: number }): number {
-  return cost.fee - cost.sortingFee;
+export function outboundTravelFee(cost: {
+  fee: number;
+  sortingFee: number;
+  crossDockFee?: number;
+}): number {
+  return cost.fee - cost.sortingFee - (cost.crossDockFee ?? 0);
 }
 
 export function ordersRevenue(orders: readonly CustomerOrder[]): number {
@@ -121,7 +130,13 @@ export function previewOutbound(
   if (!resolved.ok) return resolved;
   const { orders } = resolved;
   const picks = action.payload.picks;
-  if (picks.length === 0) return failure('ERR_EMPTY_PICKS', '请选择至少一个货位');
+  const routing = action.payload.routing === undefined ? 'return' : action.payload.routing;
+  if (routing !== 'return' && routing !== 's-shape')
+    return failure('ERR_INVALID_ROUTING', '未知拣货路线');
+  const stagingPicks = action.type === 'SELL_TO_MARKET' ? undefined : action.payload.stagingPicks;
+  if (!picks.length && !stagingPicks?.length)
+    return failure('ERR_EMPTY_PICKS', '请选择货位或月台批次');
+  const selectedBatches: InventoryBatch[] = [];
   const picked = new Map<SlotId, number>();
   const totals = new Map<SkuId, number>();
   const usedSlots: SlotState[] = [];
@@ -138,11 +153,23 @@ export function previewOutbound(
     }
     picked.set(slotId, quantity);
     usedSlots.push(slot);
+    selectedBatches.push(batch);
     totals.set(batch.skuId, (totals.get(batch.skuId) ?? 0) + quantity);
     revenue += state.market[batch.skuId].marketPrice * quantity;
     maxRate = Math.max(maxRate, SKUS[batch.skuId].handlingCostPerStep);
   }
 
+  const staged = new Set<string>();
+  for (const { batchId, quantity } of stagingPicks ?? []) {
+    if (staged.has(batchId)) return failure('ERR_DUPLICATE_BATCH', '越库清单重复指定批次');
+    if (!positiveQuantity(quantity)) return failure('ERR_INVALID_QUANTITY', '越库数量必须为正整数');
+    const batch = warehouse.staging.find((b) => b.batchId === batchId);
+    if (!batch) return failure('ERR_BATCH_NOT_FOUND', '月台批次不存在');
+    if (quantity > batch.quantity) return failure('ERR_INSUFFICIENT_STOCK', '月台批次余量不足');
+    staged.add(batchId);
+    selectedBatches.push(batch);
+    totals.set(batch.skuId, (totals.get(batch.skuId) ?? 0) + quantity);
+  }
   let complete = true;
   if (orders.length) {
     const items = orders.flatMap((o) => o.items);
@@ -170,8 +197,7 @@ export function previewOutbound(
 
   // 模拟整张拣货单扣完后的余量，清单内货位的先后顺序不影响审计。
   const fifoViolations = new Set<SkuId>();
-  for (const slot of usedSlots) {
-    const selected = slot.batch!;
+  for (const selected of selectedBatches) {
     const skipped = Object.values(warehouse.slots).some((other) => {
       const batch = other.batch;
       return (
@@ -182,7 +208,8 @@ export function previewOutbound(
     });
     if (skipped) fifoViolations.add(selected.skuId);
   }
-  const tripPath = calculateTripPath(usedSlots);
+  const tripPath = usedSlots.length ? calculateRoutePath(usedSlots, routing) : [{ ...DOCK }];
+  const crossDockFee = staged.size * ECONOMY.crossDockFeePerBatch;
   const tripSteps = calculatePathSteps(tripPath);
   const sortingFee =
     action.type === 'FULFILL_BATCH_ORDERS'
@@ -192,7 +219,9 @@ export function previewOutbound(
     ok: true,
     tripSteps,
     tripPath,
-    fee: tripSteps * maxRate + sortingFee,
+    fee: tripSteps * maxRate + sortingFee + crossDockFee,
+    routing,
+    crossDockFee,
     sortingFee,
     revenue,
     fifoViolations: [...fifoViolations],
@@ -201,6 +230,10 @@ export function previewOutbound(
   // 经典出库严格预览保留原有序列化形状，同时允许直接读取零分拣费。
   if (action.type !== 'FULFILL_BATCH_ORDERS')
     Object.defineProperty(preview, 'sortingFee', { enumerable: false });
+  if (stagingPicks === undefined && action.payload.routing === undefined) {
+    Object.defineProperty(preview, 'routing', { enumerable: false });
+    Object.defineProperty(preview, 'crossDockFee', { enumerable: false });
+  }
   return preview;
 }
 
@@ -219,24 +252,44 @@ export function compareBatchPicking(
   state: GameState,
   orderIds: readonly string[],
   picks: readonly Pick[],
+  routing: RoutingPolicy = 'return',
+  stagingPicks: readonly StagingPick[] = [],
 ): BatchComparison | null {
   const batch = previewOutbound(state, {
     type: 'FULFILL_BATCH_ORDERS',
     actionId: 'preview',
-    payload: { orderIds, picks },
+    payload: { orderIds, picks, routing, stagingPicks },
   });
   if (!batch.ok) return null;
   const wh = activeWarehouse(state);
   const available = new Map(Object.values(wh.slots).map((s) => [s.id, s.batch?.quantity ?? 0]));
+  const dockLots = stagingPicks.map(({ batchId, quantity }) => ({
+    batchId,
+    skuId: wh.staging.find((b) => b.batchId === batchId)!.skuId,
+    remaining: quantity,
+  }));
   let soloSteps = 0;
   let soloFee = 0;
   for (const orderId of orderIds) {
     const order = wh.orders.find((o) => o.id === orderId)!;
-    const soloPicks = fifoPicksForItems(wh, order.items, available);
+    const dockQuantities = new Map<string, number>();
+    const shelfItems = order.items.map((item) => {
+      let remaining = item.quantity;
+      for (const lot of dockLots) {
+        if (lot.skuId !== item.skuId || !lot.remaining || !remaining) continue;
+        const take = Math.min(remaining, lot.remaining);
+        dockQuantities.set(lot.batchId, (dockQuantities.get(lot.batchId) ?? 0) + take);
+        lot.remaining -= take;
+        remaining -= take;
+      }
+      return { skuId: item.skuId, quantity: remaining };
+    });
+    const soloDock = [...dockQuantities].map(([batchId, quantity]) => ({ batchId, quantity }));
+    const soloPicks = fifoPicksForItems(wh, shelfItems, available);
     const solo = previewOutbound(state, {
       type: 'FULFILL_ORDER',
       actionId: 'preview',
-      payload: { orderId, picks: soloPicks },
+      payload: { orderId, picks: soloPicks, routing, stagingPicks: soloDock },
     });
     if (!solo.ok) return null;
     soloSteps += solo.tripSteps;
@@ -261,6 +314,7 @@ export function shipPicks(
   picks: readonly Pick[],
   preview: OutboundPreview,
   revenue: number,
+  stagingPicks: readonly StagingPick[] = [],
 ): WarehouseState {
   const slots = { ...warehouse.slots };
   for (const { slotId, quantity } of picks) {
@@ -275,6 +329,15 @@ export function shipPicks(
   return {
     ...warehouse,
     slots,
+    staging: stagingPicks.length
+      ? warehouse.staging.flatMap((batch) => {
+          const pick = stagingPicks.find((p) => p.batchId === batch.batchId);
+          if (!pick) return [batch];
+          return pick.quantity === batch.quantity
+            ? []
+            : [{ ...batch, quantity: batch.quantity - pick.quantity }];
+        })
+      : warehouse.staging,
     cash: warehouse.cash + revenue - preview.fee,
     dailyActivity: {
       ...daily,
@@ -290,7 +353,13 @@ export function outbound(state: GameState, action: OutboundAction): ActionResult
   const preview = previewOutbound(state, action);
   if (!preview.ok) return preview;
   const { tripSteps, fee, revenue, fifoViolations } = preview;
-  const warehouse = shipPicks(activeWarehouse(state), action.payload.picks, preview, revenue);
+  const warehouse = shipPicks(
+    activeWarehouse(state),
+    action.payload.picks,
+    preview,
+    revenue,
+    action.type === 'SELL_TO_MARKET' ? undefined : action.payload.stagingPicks,
+  );
   const events: DomainEvent[] = fifoViolations.map((skuId) => ({ type: 'FIFO_VIOLATION', skuId }));
   let orders = warehouse.orders;
   if (action.type === 'FULFILL_ORDER') {
@@ -310,6 +379,7 @@ export function outbound(state: GameState, action: OutboundAction): ActionResult
       revenue,
       tripSteps,
       sortingFee: preview.sortingFee,
+      ...(preview.crossDockFee ? { crossDockFee: preview.crossDockFee } : {}),
       fee,
     });
   } else {

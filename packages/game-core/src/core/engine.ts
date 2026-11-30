@@ -91,15 +91,24 @@ function execute(state: GameState, action: GameAction): ActionResult {
 function copyCommand(action: GameAction): GameAction {
   const copy = { ...action };
   copy.payload = { ...action.payload };
-  if (copy.type === 'FULFILL_BATCH_ORDERS') {
-    copy.payload = {
-      orderIds: [...copy.payload.orderIds],
+  if (
+    copy.type === 'FULFILL_BATCH_ORDERS' ||
+    copy.type === 'FULFILL_ORDER' ||
+    copy.type === 'SELL_TO_MARKET'
+  ) {
+    const shelf = {
       picks: copy.payload.picks.map((p) => ({ ...p })),
+      ...(copy.payload.routing !== undefined && { routing: copy.payload.routing }),
     };
-  }
-  if (copy.type === 'FULFILL_ORDER' || copy.type === 'SELL_TO_MARKET') {
-    const picks = copy.payload.picks.map((pick) => ({ ...pick }));
-    copy.payload = { ...copy.payload, picks };
+    if (copy.type === 'SELL_TO_MARKET') return { ...copy, payload: shelf };
+    const lots = copy.payload.stagingPicks;
+    const shipment = {
+      ...shelf,
+      ...(lots !== undefined && { stagingPicks: lots.map((p) => ({ ...p })) }),
+    };
+    return copy.type === 'FULFILL_ORDER'
+      ? { ...copy, payload: { ...shipment, orderId: copy.payload.orderId } }
+      : { ...copy, payload: { ...shipment, orderIds: [...copy.payload.orderIds] } };
   }
   if (copy.type === 'RESPOND_NEIGHBOR_REQUEST' && copy.payload.accept && copy.payload.picks) {
     copy.payload = { ...copy.payload, picks: copy.payload.picks.map((p) => ({ ...p })) };
