@@ -30,6 +30,12 @@ import {
 import { parkPutaway, parkOutbound, recordActivity } from './operations.js';
 
 import { cleanLot, drawLotQuality, inspectBatch } from './quality.js';
+import {
+  drawWeather,
+  overnightEnvironment,
+  setVentilation,
+  applyDesiccant,
+} from './environment.js';
 
 const owners = ['player', 'rival-b'] as const;
 export function initializePark(
@@ -56,13 +62,18 @@ export function initializePark(
   });
   const warehouses = { player: makeWarehouse('player'), 'rival-b': makeWarehouse('rival-b') };
   const nw = calculateNetWorth(warehouses.player);
+  const forecast = drawWeather(((seed >>> 0) ^ 0x9e3779b9) >>> 0);
   return {
     ...classic,
     warehouses,
     market: day.market,
     park: {
       seed,
-      envRngState: ((seed >>> 0) ^ 0x9e3779b9) >>> 0,
+      envRngState: forecast.envRngState,
+      weather: 'sunny',
+      tomorrowWeather: forecast.weather,
+      humidity: { player: 58, 'rival-b': 58 },
+      ventilation: { player: 'seal', 'rival-b': 'seal' },
       lotQuality: Object.fromEntries(
         Object.values(warehouses).flatMap((w) =>
           [...w.staging, ...Object.values(w.slots).flatMap((s) => (s.batch ? [s.batch] : []))].map(
@@ -180,20 +191,31 @@ function settle(state: GameState): ActionResult {
     park = next.park!,
     warehouses = { ...next.warehouses },
     ledgers = { ...park.ledgers },
+    humidity = { ...park.humidity },
+    activity = { ...park.activity },
     lotQuality = { ...park.lotQuality };
   const events: DomainEvent[] = [];
   for (const id of owners) {
     const w = warehouses[id]!,
       fleet = park.fleets[id],
       fees = calculateFleetFees(fleet);
+    const env = overnightEnvironment(park, id, w.slots);
+    humidity[id] = env.humidity;
+    activity[id] = {
+      ...activity[id],
+      compatibilityViolations: env.compatibilityViolations,
+      humidityViolations: env.humidityViolations,
+      maintenanceFees: env.maintenanceFees,
+    };
     const closed = settleWarehouse(
-      { ...w, cash: w.cash - fees.workFees - fees.idleFees },
+      { ...w, cash: w.cash - fees.workFees - fees.idleFees - env.maintenanceFees },
       state.day,
+      env.extraDecay,
     );
     const summary = closed.summaries.at(-1)!;
     const due = closed.orders.filter((o) => o.dueDay === state.day);
     const ledger: ParkDayLedger = {
-      ...park.activity[id],
+      ...activity[id],
       ...fees,
       day: state.day,
       warehouseId: id,
@@ -218,7 +240,11 @@ function settle(state: GameState): ActionResult {
   }
   return {
     ok: true,
-    nextState: { ...next, warehouses, park: { ...park, lotQuality, ledgers, phase: 'evening' } },
+    nextState: {
+      ...next,
+      warehouses,
+      park: { ...park, lotQuality, ledgers, humidity, activity, phase: 'evening' },
+    },
     events,
   };
 }
@@ -251,7 +277,9 @@ function sleep(state: GameState): ActionResult {
   const next = closePurchases(restockNeighbor(state), 'rival-b'),
     park = next.park!,
     day = state.day + 1;
-  let envRngState = park.envRngState;
+  const weather = park.tomorrowWeather;
+  const forecast = drawWeather(park.envRngState);
+  let envRngState = forecast.envRngState;
   const lotQuality = { ...park.lotQuality };
   const generated = generateParkDay(day, park.marketRngState);
   const warehouses = { ...next.warehouses },
@@ -262,7 +290,7 @@ function sleep(state: GameState): ActionResult {
     const { nextWarehouse, arrivals } = receiveMorning(warehouses[id]!, day, generated.orders[id]);
     warehouses[id] = nextWarehouse;
     for (const batch of arrivals) {
-      const draw = drawLotQuality(envRngState, batch.quantity);
+      const draw = drawLotQuality(envRngState, batch.quantity, weather);
       lotQuality[batch.batchId] = draw.quality;
       envRngState = draw.envRngState;
     }
@@ -281,6 +309,8 @@ function sleep(state: GameState): ActionResult {
         phase: 'morning',
         openingNetWorth,
         envRngState,
+        weather,
+        tomorrowWeather: forecast.weather,
         lotQuality,
         marketRngState: generated.marketRngState,
         rushOrder: generated.rushOrder,
@@ -310,6 +340,15 @@ export function executePark(state: GameState, action: GameAction): ActionResult 
       return phase === 'morning' || phase === 'dispatch'
         ? inspectBatch(state, action.payload.batchId, action.payload.mode)
         : wrong();
+    case 'SET_VENTILATION': {
+      if (phase !== 'morning' && phase !== 'dispatch') return wrong();
+      const { mode } = action.payload;
+      if (mode !== 'seal' && mode !== 'ventilate')
+        return failure('ERR_INVALID_VENTILATION_MODE', '未知门窗模式');
+      return { ok: true, events: [], nextState: setVentilation(state, owner, mode) };
+    }
+    case 'APPLY_DESICCANT':
+      return phase === 'morning' || phase === 'dispatch' ? applyDesiccant(state, owner) : wrong();
     case 'PUTAWAY':
     case 'QUICK_PUTAWAY':
       return phase === 'morning' || phase === 'dispatch'

@@ -7,6 +7,7 @@ import type {
   InventoryBatch,
   LotQuality,
   ParkWarehouseId,
+  WeatherKind,
 } from '../types.js';
 
 export const INSPECTION_FEES = { sample: 4, full: 10 } as const;
@@ -15,9 +16,10 @@ export function cleanLot(inspected: boolean): LotQuality {
   return { tag: 'clean', hiddenDefects: 0, sampleDetects: false, inspected };
 }
 
-export function drawLotQuality(cursor: number, quantity: number) {
+export function drawLotQuality(cursor: number, quantity: number, weather: WeatherKind) {
   const risk = randomInt(cursor, 0, 99);
-  const tag = risk.value < 65 ? 'clean' : risk.value < 85 ? 'bumpy' : 'damp';
+  const dampThreshold = weather === 'rainy' ? 75 : 85;
+  const tag = risk.value < 65 ? 'clean' : risk.value < dampThreshold ? 'bumpy' : 'damp';
   const defects =
     tag === 'clean' || quantity < 2
       ? { value: 0, rngState: risk.rngState }

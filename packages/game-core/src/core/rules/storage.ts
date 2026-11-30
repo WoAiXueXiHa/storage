@@ -1,4 +1,5 @@
 import { transferLotQuality } from '../park/quality.js';
+import { incompatibleNeighbors } from '../park/environment.js';
 import { SKUS } from '../../config/skus.js';
 import { calculatePathSteps, calculateTripPath, calculateSingleWaySteps } from '../pathing.js';
 import { activeWarehouse, failure, positiveQuantity, warehouseResult } from '../state.js';
@@ -10,6 +11,7 @@ import type {
   Point,
   PutawayPayload,
   PutawayWarning,
+  SlotId,
 } from '../types.js';
 
 export interface PutawayPreview {
@@ -18,6 +20,7 @@ export interface PutawayPreview {
   steps: number;
   fee: number;
   warnings: PutawayWarning[];
+  conflictingSlotIds?: SlotId[];
 }
 
 export function previewPutaway(
@@ -50,7 +53,21 @@ export function previewPutaway(
   }
   const path = calculateTripPath([slot]);
   const steps = calculatePathSteps(path);
-  return { ok: true, path, steps, fee: steps * sku.handlingCostPerStep, warnings };
+  const preview: PutawayPreview = {
+    ok: true,
+    path,
+    steps,
+    fee: steps * sku.handlingCostPerStep,
+    warnings,
+  };
+  if (state.park) {
+    const neighbors = incompatibleNeighbors(warehouse.slots, slotId, batch.skuId);
+    if (neighbors.length) {
+      warnings.push('WARN_INCOMPATIBLE_ADJACENT');
+      preview.conflictingSlotIds = neighbors;
+    }
+  }
+  return preview;
 }
 
 export function quickPutaway(state: GameState): ActionResult {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createParkState, dispatchAction, type InspectionMode } from '../index.js';
+import { createParkState, dispatchAction, randomInt, type InspectionMode } from '../index.js';
 import { command, freezeDeep, player, rejected, step } from './helpers.js';
 import { order, pass, settle, sleep, yard } from './park-fixtures.js';
 
@@ -19,15 +19,18 @@ function risky(sampleDetects: boolean) {
 
 describe('独立早班运单', () => {
   it.each([
-    [47, 'clean', 0, true],
+    // 首日预报和次晨预报各占一次抽样，随后才抽第一个到货批次。
+    [112, 'clean', 0, false],
     [15, 'clean', 0, true],
-    [6, 'bumpy', 2, true],
-    [40, 'bumpy', 4, false],
-    [22, 'damp', 5, true],
-    [261, 'damp', 5, true],
+    [166, 'bumpy', 5, true],
+    [11, 'bumpy', 1, true],
+    [161, 'damp', 3, true],
+    [288, 'damp', 1, false],
+    [446, 'bumpy', 4, true], // 雨天 74
+    [59, 'damp', 5, true], // 雨天 75
   ] as const)('seed %i 的次日首批运单', (seed, tag, hiddenDefects, sampleDetects) => {
     const start = createParkState(seed);
-    const cursor = ((seed >>> 0) ^ 0x9e3779b9) >>> 0;
+    const cursor = randomInt(((seed >>> 0) ^ 0x9e3779b9) >>> 0, 0, 99).rngState;
     expect(start.park.envRngState).toBe(cursor);
     expect(Object.keys(start.park.lotQuality)).toHaveLength(10);
     for (const q of Object.values(start.park.lotQuality))
@@ -51,7 +54,7 @@ describe('独立早班运单', () => {
     expect(tomorrow.park!.marketRngState).toBe(control.park!.marketRngState);
   });
   it('一件风险货无次品，应急现货是已检清洁批次', () => {
-    const s = step(createParkState(6), pass);
+    const s = step(createParkState(166), pass);
     const spot = step(s, { type: 'BUY_SPOT', payload: { skuId: 'milk', quantity: 2 } });
     const id = player(spot).staging.at(-1)!.batchId;
     expect(spot.park!.lotQuality[id]).toEqual({

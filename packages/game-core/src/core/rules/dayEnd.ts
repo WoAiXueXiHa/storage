@@ -9,18 +9,27 @@ import type {
   GameState,
   InventoryBatch,
   RackType,
+  SlotId,
   WarehouseState,
 } from '../types.js';
 import { receivePurchase } from './purchase.js';
 
-export function settleWarehouse(warehouse: WarehouseState, day: number): WarehouseState {
+export function settleWarehouse(
+  warehouse: WarehouseState,
+  day: number,
+  extraDecay?: ReadonlyMap<SlotId, number>,
+): WarehouseState {
   let expiredUnits = 0;
   let expiredValue = 0;
-  function overnight(batch: InventoryBatch, location: RackType | 'staging'): InventoryBatch | null {
+  function overnight(
+    batch: InventoryBatch,
+    location: RackType | 'staging',
+    extra = 0,
+  ): InventoryBatch | null {
     if (batch.remainingDays === null) return batch;
     const misplaced = SKUS[batch.skuId].storageClass === 'chilled' && location !== 'chilled';
     const decay = misplaced ? ECONOMY.unrefrigeratedChilledDecay : ECONOMY.normalDailyDecay;
-    const remainingDays = batch.remainingDays - decay;
+    const remainingDays = batch.remainingDays - decay - extra;
     if (remainingDays > 0) return { ...batch, remainingDays };
     expiredUnits += batch.quantity;
     expiredValue += batch.quantity * batch.unitCost;
@@ -56,7 +65,10 @@ export function settleWarehouse(warehouse: WarehouseState, day: number): Warehou
   // 4. 货架衰减，与月台共用同一套按批次进价计损的口径。
   const slots = { ...warehouse.slots };
   for (const slot of occupied) {
-    slots[slot.id] = { ...slot, batch: overnight(slot.batch!, slot.rackType) };
+    slots[slot.id] = {
+      ...slot,
+      batch: overnight(slot.batch!, slot.rackType, extraDecay?.get(slot.id)),
+    };
   }
 
   // 5. 期末快照使用报废后的货位占用率。

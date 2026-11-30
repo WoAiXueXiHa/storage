@@ -14,6 +14,7 @@ import type {
   WarehouseState,
 } from '../types.js';
 import { availableCapacitySlots } from './workload.js';
+import { suggestedVentilation } from './environment.js';
 
 export { fifoPicksForItems };
 // 缺货时返回可拣部分，界面可直接使用草稿预览显示缺口。
@@ -49,6 +50,9 @@ function simulateBaseline(seed: number, options: ParkOptions, days: number, appl
     state = result.nextState;
   }
   for (let i = 0; i < days; i++) {
+    const mode = suggestedVentilation(state.park!, 'player');
+    if (mode !== state.park!.ventilation.player)
+      act({ type: 'SET_VENTILATION', payload: { mode } });
     const wh = () => state.warehouses.player!;
     if (
       wh().staging.length &&
@@ -128,7 +132,9 @@ export function evaluatePerformance(state: GameState): PerformanceReport {
     sum((d) => d.summary.purchaseSpend),
   );
   const dockIncidents = sum((d) => d.stagingBatches);
-  const temperatureIncidents = sum((d) => d.temperatureViolations);
+  const storageIncidents = sum(
+    (d) => d.temperatureViolations + d.compatibilityViolations + d.humidityViolations,
+  );
   const capacity = sum((d) => availableCapacitySlots(d.fleet));
   const utilization = rate(
     sum((d) => d.fleet.usedWorkloadSlots),
@@ -154,7 +160,7 @@ export function evaluatePerformance(state: GameState): PerformanceReport {
         (lossRate +
           spotShare +
           Math.min(1, dockIncidents / days.length) +
-          Math.min(1, temperatureIncidents / days.length)) /
+          Math.min(1, storageIncidents / days.length)) /
           4,
     ),
     coordination: score(0.8 * utilization + 0.2 * Math.max(0, Math.min(1, savings))),

@@ -19,6 +19,13 @@ export {
   calculateFleetFees,
 } from './core/park/workload.js';
 export { INSPECTION_FEES, inspectionProceeds } from './core/park/quality.js';
+export {
+  areSlotsAdjacent,
+  isIncompatiblePair,
+  OUTDOOR_HUMIDITY,
+  CRITICAL_HUMIDITY,
+  DESICCANT,
+} from './core/park/environment.js';
 export { generateParkDay } from './core/park/generator.js';
 export { getNeighborObservation } from './core/park/neighbor.js';
 export {

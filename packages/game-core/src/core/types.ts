@@ -111,6 +111,8 @@ export interface WarehouseState {
 export type DayPhase = 'morning' | 'bidding' | 'dispatch' | 'evening';
 export type NeighborPersonality = 'rational' | 'reciprocal' | 'opportunistic';
 export type ParkWarehouseId = 'player' | 'rival-b';
+export type WeatherKind = 'sunny' | 'cloudy' | 'rainy';
+export type VentilationMode = 'ventilate' | 'seal';
 export interface ParkOptions {
   personality?: NeighborPersonality;
 }
@@ -173,6 +175,10 @@ export interface LotQuality {
   inspected: boolean;
 }
 export interface ParkDailyActivity {
+  compatibilityViolations: number;
+  humidityViolations: number;
+  desiccantSpend: number;
+  maintenanceFees: number;
   inspectionSpend: number;
   supplierCompensation: number;
   qualityPenalties: number;
@@ -227,6 +233,10 @@ export interface ParkState {
   neighbor: NeighborState;
   marketRngState: number;
   envRngState: number;
+  weather: WeatherKind;
+  tomorrowWeather: WeatherKind;
+  humidity: Record<ParkWarehouseId, number>;
+  ventilation: Record<ParkWarehouseId, VentilationMode>;
   lotQuality: Record<string, LotQuality>;
   fleets: Record<ParkWarehouseId, FleetDayState>;
   activity: Record<ParkWarehouseId, ParkDailyActivity>;
@@ -286,6 +296,8 @@ export type OutboundAction =
   | Command<'FULFILL_BATCH_ORDERS', OrderShipment & { orderIds: readonly string[] }>
   | Command<'SELL_TO_MARKET', ShelfShipment>;
 export type ParkAction =
+  | Command<'SET_VENTILATION', { mode: VentilationMode }>
+  | Command<'APPLY_DESICCANT', Record<string, never>>
   | Command<'INSPECT_BATCH', { batchId: string; mode: InspectionMode }>
   | Command<'QUICK_PUTAWAY', Record<string, never>>
   | Command<'ENTER_BIDDING', Record<string, never>>
@@ -312,7 +324,8 @@ export interface ActionLogEntry {
   action: GameAction;
 }
 
-export type PutawayWarning = 'WARN_CHILLED_MISPLACED' | 'WARN_RACK_COST_SUBOPTIMAL';
+export type PutawayWarning =
+  'WARN_CHILLED_MISPLACED' | 'WARN_RACK_COST_SUBOPTIMAL' | 'WARN_INCOMPATIBLE_ADJACENT';
 export type DomainEvent =
   | { type: 'PURCHASE_PLACED'; purchase: PurchaseOrder }
   | { type: 'BATCH_RECEIVED'; batch: StagingBatch }
@@ -348,6 +361,8 @@ export type ParkEvent =
       price: number;
     };
 export type ActionErrorCode =
+  | 'ERR_VENTILATION_OPEN'
+  | 'ERR_INVALID_VENTILATION_MODE'
   | 'ERR_DUPLICATE_BATCH'
   | 'ERR_INVALID_ROUTING'
   | 'ERR_ALREADY_INSPECTED'

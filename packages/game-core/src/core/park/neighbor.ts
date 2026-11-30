@@ -31,6 +31,8 @@ import { executePark } from './rules.js';
 
 import { transferLotQuality } from './quality.js';
 
+import { suggestedVentilation, setVentilation } from './environment.js';
+
 const rival = 'rival-b';
 function stock(w: WarehouseState, skuId: SkuId) {
   return (
@@ -487,6 +489,8 @@ export function planOrderDispatch(state: GameState, order: CustomerOrder): GameA
 }
 export function operateNeighbor(state: GameState): GameState {
   let b = { ...state, activeWarehouseId: rival };
+  const mode = suggestedVentilation(b.park!, rival);
+  if (mode !== b.park!.ventilation[rival]) b = setVentilation(b, rival, mode);
   if (b.warehouses[rival]!.staging.length) {
     const result = parkPutaway(b);
     if (result.ok) b = result.nextState;
