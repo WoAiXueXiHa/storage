@@ -133,6 +133,7 @@ const payloads: Record<string, Check> = {
   BUY_SPOT: buy,
   PUTAWAY: fields({ batchId: id, slotId, quantity: positive }),
   FULFILL_ORDER: fields({ orderId: id, picks }),
+  FULFILL_BATCH_ORDERS: fields({ orderIds: list(id), picks }),
   SELL_TO_MARKET: fields({ picks }),
   END_DAY: fields({}),
 };

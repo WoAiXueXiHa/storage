@@ -1281,7 +1281,7 @@ kbd {
 .clipboard-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 7px 10px;
   border-bottom: 1px solid var(--wood-light);
@@ -1298,6 +1298,7 @@ kbd {
   overflow-y: auto;
   padding: 9px 10px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 9px;
 }
@@ -1434,6 +1435,28 @@ kbd {
 .clipboard-preview.bad {
   border-color: var(--crimson);
   background: #fde8e3;
+}
+
+.clipboard-comparison {
+  display: grid;
+  gap: 3px;
+  padding: 6px 8px;
+  border-left: 3px solid var(--wood-light);
+  background: var(--parchment);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.clipboard-comparison.saving {
+  background: #e7f3dc;
+  color: #215c2b;
+  border-color: #4f945a;
+}
+
+.clipboard-comparison.costlier {
+  background: #ffe6b8;
+  color: #713810;
+  border-color: var(--amber-rim);
 }
 
 .clipboard-capacity-alert {

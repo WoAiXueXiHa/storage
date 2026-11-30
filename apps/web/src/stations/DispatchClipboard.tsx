@@ -1,12 +1,18 @@
 import {
   SKUS,
+  ECONOMY,
   availableCapacitySlots,
   calculateOrderWorkload,
   orderPenalty,
   orderRevenue,
-  previewOutbound,
+  ordersRevenue,
+  compareBatchPicking,
+  outboundTravelFee,
+  recommendBatchFifoPicks,
+  type ActionFailure,
+  type BatchComparison,
   type CustomerOrder,
-  type OutboundAction,
+  type OutboundDraft,
   type Pick,
   type SkuId,
 } from '@storage/game-core';
@@ -14,12 +20,44 @@ import type { ParkGame } from '../parkUi';
 import { Quantity, money } from '../ui';
 import { MarketBoard } from '../WorkPanel';
 
+const tabs = { order: '按单摘果', batch: '波次合单', market: '自由市场' } as const;
+export type DispatchMode = keyof typeof tabs;
+
+function BatchComparisonBar({
+  comparison,
+  measured,
+}: {
+  comparison: BatchComparison;
+  measured: boolean;
+}) {
+  const { savedSteps, savedFee } = comparison;
+  const tone = savedFee > 0 ? 'saving' : savedFee < 0 ? 'costlier' : '';
+  const conclusion =
+    savedFee < 0
+      ? `反贵 ${money(Math.abs(savedFee))}，建议拆单或避开重货混拣`
+      : `省 ${savedSteps} 步 · ${savedFee === 0 ? '费用打平' : '净省 ' + money(savedFee)}`;
+  return (
+    <div className={'clipboard-comparison ' + tone} aria-live="polite">
+      <strong>{measured ? '本趟实测 vs 单发' : 'FIFO 参考预估 vs 单发'}</strong>
+      <span>
+        单发 {comparison.soloSteps} 步 · {money(comparison.soloFee)} ／ 合单 {comparison.batchSteps}{' '}
+        步 · {money(comparison.batchTotalFee)}
+      </span>
+      <b>{conclusion}</b>
+    </div>
+  );
+}
+
 export interface DispatchClipboardProps {
   state: ParkGame;
-  mode: 'order' | 'market';
-  onModeChange: (mode: 'order' | 'market') => void;
+  mode: DispatchMode;
+  onModeChange: (mode: DispatchMode) => void;
   orders: readonly CustomerOrder[];
   selectedOrder: CustomerOrder | undefined;
+  selectedBatchOrders: readonly CustomerOrder[];
+  onToggleBatchOrder: (id: string) => void;
+  demand: ReadonlyMap<SkuId, number> | undefined;
+  preview: OutboundDraft | ActionFailure | null;
   onSelectOrder: (orderId: string) => void;
   fifoOn: boolean;
   onToggleFifo: (on: boolean) => void;
@@ -37,6 +75,10 @@ export function DispatchClipboard({
   onModeChange,
   orders,
   selectedOrder,
+  selectedBatchOrders,
+  onToggleBatchOrder,
+  demand,
+  preview,
   onSelectOrder,
   fifoOn,
   onToggleFifo,
@@ -52,25 +94,27 @@ export function DispatchClipboard({
   const fleet = state.park.fleets.player;
   const cap = availableCapacitySlots(fleet);
   const remainingSlots = cap - fleet.usedWorkloadSlots;
-  const orderWorkload = selectedOrder
-    ? calculateOrderWorkload(selectedOrder.items, selectedOrder.id.startsWith('rush-'))
-    : 0;
-  const capacityShort = mode === 'order' && !!selectedOrder && remainingSlots < orderWorkload;
-  const orderCanDispatch = phase === 'dispatch' && !!selectedOrder;
-  const marketCanSell = phase === 'morning' || phase === 'dispatch';
-
-  const action: OutboundAction | null =
-    mode === 'market'
-      ? { type: 'SELL_TO_MARKET', actionId: 'preview', payload: { picks: [...picks] } }
-      : selectedOrder
-        ? {
-            type: 'FULFILL_ORDER',
-            actionId: 'preview',
-            payload: { orderId: selectedOrder.id, picks: [...picks] },
-          }
-        : null;
-
-  const preview = action && picks.length > 0 ? previewOutbound(state, action, 'draft') : null;
+  const isBatch = mode === 'batch';
+  const selected = isBatch ? selectedBatchOrders : selectedOrder ? [selectedOrder] : [];
+  const workload = selected.reduce(
+    (sum, o) => sum + calculateOrderWorkload(o.items, o.id.startsWith('rush-')),
+    0,
+  );
+  const capacityShort = mode !== 'market' && remainingSlots < workload;
+  const complete = preview?.ok === true && preview.complete;
+  const canDispatch =
+    complete &&
+    (mode === 'market'
+      ? phase === 'morning' || phase === 'dispatch'
+      : phase === 'dispatch' && !capacityShort && selected.length >= (isBatch ? 2 : 1));
+  const comparison =
+    isBatch && selected.length >= 2
+      ? compareBatchPicking(
+          state,
+          selected.map((o) => o.id),
+          complete ? picks : recommendBatchFifoPicks(state, selected),
+        )
+      : null;
 
   // 统计每个 SKU 已拣选件数
   const pickedBySku = new Map<SkuId, number>();
@@ -79,20 +123,12 @@ export function DispatchClipboard({
     if (skuId) pickedBySku.set(skuId, (pickedBySku.get(skuId) ?? 0) + p.quantity);
   }
 
-  // 按 skuId 合并聚合需求（如中标急单因整元余数拆行时避免 React key 重复）
-  const mergedDemand = new Map<SkuId, number>();
-  if (selectedOrder) {
-    for (const item of selectedOrder.items) {
-      mergedDemand.set(item.skuId, (mergedDemand.get(item.skuId) ?? 0) + item.quantity);
-    }
-  }
-
   return (
     <aside className="clipboard-panel" aria-label="实景拣货工单夹板">
       <div className="clipboard-clip" aria-hidden="true" />
       <header className="clipboard-header">
         <div>
-          <strong>{mode === 'market' ? '自由市场实景出货' : '按单实景拣货'}</strong>
+          <strong>{tabs[mode]} · 实景拣货</strong>
           <small>直接点击左侧货架货箱加入路线</small>
         </div>
         <button type="button" className="icon-close" onClick={onClose} aria-label="收起工单夹板">
@@ -101,35 +137,31 @@ export function DispatchClipboard({
       </header>
 
       <div className="clipboard-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'order'}
-          aria-pressed={mode === 'order'}
-          onClick={() => onModeChange('order')}
-        >
-          客户工单 ({orders.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'market'}
-          aria-pressed={mode === 'market'}
-          onClick={() => onModeChange('market')}
-        >
-          自由市场
-        </button>
+        {(['order', 'batch', 'market'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={mode === tab}
+            aria-pressed={mode === tab}
+            onClick={() => onModeChange(tab)}
+          >
+            {tabs[tab]}
+          </button>
+        ))}
       </div>
 
       <div className="clipboard-body">
-        {mode === 'order' ? (
+        {mode !== 'market' ? (
           <>
-            {orders.length > 0 ? (
+            {orders.length >= (isBatch ? 2 : 1) ? (
               <>
                 <div className="clipboard-order-pills">
                   {orders.map((o, idx) => {
                     const rush = o.id.startsWith('rush-');
-                    const active = o.id === selectedOrder?.id;
+                    const active = isBatch
+                      ? selectedBatchOrders.includes(o)
+                      : o.id === selectedOrder?.id;
                     return (
                       <button
                         key={o.id}
@@ -137,38 +169,49 @@ export function DispatchClipboard({
                         className={'order-pill ' + (active ? 'active' : '')}
                         aria-pressed={active}
                         title={o.id}
-                        onClick={() => onSelectOrder(o.id)}
+                        disabled={isBatch && !active && selected.length >= ECONOMY.batchMaxOrders}
+                        onClick={() => (isBatch ? onToggleBatchOrder(o.id) : onSelectOrder(o.id))}
                       >
                         <span className="order-pill-name">
+                          {isBatch && (active ? '☑ ' : '☐ ')}
                           {rush ? '急单' : `老客 #${idx + 1}`}
                         </span>
-                        <small>{money(orderRevenue(o))}</small>
+                        <small>
+                          {isBatch && `${calculateOrderWorkload(o.items, rush)} 格 · `}
+                          {money(orderRevenue(o))}
+                        </small>
                       </button>
                     );
                   })}
                 </div>
 
-                {selectedOrder && (
-                  <section className="clipboard-card" key={selectedOrder.id}>
-                    <div className="split">
-                      <strong className="no-wrap">
-                        {selectedOrder.id.startsWith('rush-') ? '中标急单' : '老客户订单'}
+                {demand && (
+                  <section className="clipboard-card">
+                    {isBatch ? (
+                      <strong>
+                        已选 {selected.length} 单 · 总运力 {workload} 格 · 总营收{' '}
+                        {money(ordersRevenue(selected))}
                       </strong>
-                      <span className="tag-chip">
-                        {calculateOrderWorkload(
-                          selectedOrder.items,
-                          selectedOrder.id.startsWith('rush-'),
-                        )}{' '}
-                        格运力
-                      </span>
-                    </div>
-                    <small>
-                      单号 {selectedOrder.id} · 营收 {money(orderRevenue(selectedOrder))} · 第{' '}
-                      {selectedOrder.dueDay} 天到期 · 违约金 {money(orderPenalty(selectedOrder))}
-                    </small>
+                    ) : (
+                      selectedOrder && (
+                        <>
+                          <div className="split">
+                            <strong className="no-wrap">
+                              {selectedOrder.id.startsWith('rush-') ? '中标急单' : '老客户订单'}
+                            </strong>
+                            <span className="tag-chip">{workload} 格运力</span>
+                          </div>
+                          <small>
+                            单号 {selectedOrder.id} · 营收 {money(orderRevenue(selectedOrder))} · 第{' '}
+                            {selectedOrder.dueDay} 天到期 · 违约金{' '}
+                            {money(orderPenalty(selectedOrder))}
+                          </small>
+                        </>
+                      )
+                    )}
 
                     <ul className="demand-checklist">
-                      {[...mergedDemand.entries()].map(([skuId, requiredQty]) => {
+                      {[...demand.entries()].map(([skuId, requiredQty]) => {
                         const got = pickedBySku.get(skuId) ?? 0;
                         const done = got >= requiredQty;
                         return (
@@ -193,15 +236,25 @@ export function DispatchClipboard({
                     </button>
                     {capacityShort && (
                       <div className="clipboard-capacity-alert" role="alert">
-                        ⚠ 今日叉车班次已满（本单需 {orderWorkload} 格，剩余 {remainingSlots}/{cap}{' '}
+                        ⚠ 叉车运力不足（需 {workload} 格，剩余 {remainingSlots}/{cap}{' '}
                         格）。请按方向键或直接点左侧「外租亭与市集」租车，或前往「B 仓协商窗」借车。
                       </div>
+                    )}
+                    {comparison && (
+                      <BatchComparisonBar comparison={comparison} measured={complete} />
+                    )}
+                    {isBatch && selected.length >= 2 && !comparison && (
+                      <small>在架库存不足，暂无法比较整波费用。</small>
                     )}
                   </section>
                 )}
               </>
             ) : (
-              <p className="clipboard-empty">今日开放工单已全部发运完成。</p>
+              <p className="clipboard-empty">
+                {isBatch
+                  ? '当前不足 2 张待发订单，请切回「按单摘果」'
+                  : '今日开放工单已全部发运完成。'}
+              </p>
             )}
           </>
         ) : (
@@ -265,11 +318,14 @@ export function DispatchClipboard({
             {preview.ok ? (
               <>
                 <div>
-                  往返 <b>{preview.tripSteps} 步</b> · 拣货费 {money(preview.fee)}
+                  往返 <b>{preview.tripSteps} 步</b> ·{' '}
+                  {isBatch
+                    ? `搬运 ${money(outboundTravelFee(preview))} + 分拣 ${money(preview.sortingFee)} = ${money(preview.fee)}`
+                    : `拣货费 ${money(preview.fee)}`}
                 </div>
                 <div>
                   预计营收 {money(preview.revenue)} · 净额 <b>{money(preview.net)}</b>
-                  {mode === 'order' && !preview.complete && ' · 尚未配齐'}
+                  {mode !== 'market' && !preview.complete && ' · 尚未配齐'}
                 </div>
                 {preview.fifoViolations.map((s) => (
                   <div className="urgent" key={s}>
@@ -288,24 +344,20 @@ export function DispatchClipboard({
         <button
           type="button"
           className="primary dispatch-go-btn"
-          disabled={
-            picks.length === 0 ||
-            (mode === 'order'
-              ? !orderCanDispatch || capacityShort || !preview?.ok || !preview.complete
-              : !marketCanSell) ||
-            (preview !== null && !preview.ok)
-          }
+          disabled={!canDispatch}
           onClick={onDispatch}
         >
           {mode === 'market'
             ? '派叉车售出装车'
             : capacityShort
               ? '运力不足 · 请先租车或借车'
-              : preview?.ok && preview.complete
-                ? '派叉车发运'
-                : '配齐订单后即可发运'}
+              : isBatch
+                ? `派叉车波次发运 (${selected.length} 单)`
+                : complete
+                  ? '派叉车发运'
+                  : '配齐订单后即可发运'}
         </button>
-        {mode === 'order' && phase !== 'dispatch' && (
+        {mode !== 'market' && phase !== 'dispatch' && (
           <small className="clipboard-phase-tip">上午暗标开标后即可正式发运</small>
         )}
       </footer>

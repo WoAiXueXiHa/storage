@@ -118,9 +118,16 @@ export function recordFleetAction(
     );
     enqueueTransportOrder(sim, { kind: 'neighbor_buy', batches });
   }
-  const sale = result.events.find((e) => e.type === 'ORDER_FULFILLED' || e.type === 'MARKET_SALE');
+  const sale = result.events.find(
+    (e) =>
+      e.type === 'ORDER_FULFILLED' ||
+      e.type === 'BATCH_ORDERS_FULFILLED' ||
+      e.type === 'MARKET_SALE',
+  );
   const picks =
-    action.type === 'FULFILL_ORDER' || action.type === 'SELL_TO_MARKET'
+    action.type === 'FULFILL_ORDER' ||
+    action.type === 'FULFILL_BATCH_ORDERS' ||
+    action.type === 'SELL_TO_MARKET'
       ? action.payload.picks
       : deal && action.type === 'NEGOTIATE_NEIGHBOR' && action.payload.topic === 'sell_expiring'
         ? [action.payload]
@@ -131,7 +138,12 @@ export function recordFleetAction(
     enqueueTransportOrder(sim, {
       kind: 'outbound',
       neighbor: !!deal,
-      receipt: sale ? `装车营收 +¥${sale.revenue} · ${sale.tripSteps}步` : '已交接给 B 仓',
+      receipt:
+        sale?.type === 'BATCH_ORDERS_FULFILLED'
+          ? `波次装车 (${sale.orderIds.length}单) +¥${sale.revenue} · ${sale.tripSteps}步`
+          : sale
+            ? `装车营收 +¥${sale.revenue} · ${sale.tripSteps}步`
+            : '已交接给 B 仓',
       lots: picks.map(({ slotId, quantity }) => ({
         slotId,
         quantity,

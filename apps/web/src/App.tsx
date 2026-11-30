@@ -5,6 +5,8 @@ import {
   availableCapacitySlots,
   previewPutaway,
   previewOutbound,
+  outboundTravelFee,
+  recommendBatchFifoPicks,
   recommendFifoPicks,
   SKUS,
   type GameAction,
@@ -36,7 +38,7 @@ import {
   recordFleetAction,
   type ParkGame,
 } from './parkUi';
-import { DispatchClipboard } from './stations/DispatchClipboard';
+import { DispatchClipboard, type DispatchMode } from './stations/DispatchClipboard';
 import { OfficeDeskModal } from './stations/OfficeDeskModal';
 import { NeighborModal } from './stations/NeighborModal';
 import { RentalMarketModal } from './stations/RentalMarketModal';
@@ -72,6 +74,10 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
   }
   const notes = r.events.flatMap((e) => {
     switch (e.type) {
+      case 'BATCH_ORDERS_FULFILLED':
+        return [
+          `波次装车（${e.orderIds.length} 单）· ${e.tripSteps} 步 · 搬运 ${money(outboundTravelFee(e))} + 分拣 ${money(e.sortingFee)} · 营收 ${money(e.revenue)}`,
+        ];
       case 'ORDER_FULFILLED':
       case 'MARKET_SALE':
         return [
@@ -270,7 +276,8 @@ function Game({
   const [nearSlotId, setNearSlotId] = useState<SlotId | null>(null);
 
   // 实景拣货夹板状态
-  const [dispatchMode, setDispatchMode] = useState<'order' | 'market'>('order');
+  const [dispatchMode, setDispatchMode] = useState<DispatchMode>('order');
+  const [batchOrderIds, setBatchOrderIds] = useState<string[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | undefined>(openOrders[0]?.id);
   const [picks, setPicks] = useState<Pick[]>([]);
   const [fifoOn, setFifoOn] = useState(false);
@@ -307,6 +314,19 @@ function Game({
     () => openOrders.find((o) => o.id === selectedOrderId) ?? openOrders[0],
     [openOrders, selectedOrderId],
   );
+  const selectedBatchOrders = useMemo(
+    () => openOrders.filter((o) => batchOrderIds.includes(o.id)),
+    [openOrders, batchOrderIds],
+  );
+
+  function changeDispatchMode(mode: DispatchMode) {
+    if (mode === dispatchMode) return;
+    if (mode === 'batch' && selectedBatchOrders.length < 2) {
+      setBatchOrderIds(openOrders.slice(0, 2).map((o) => o.id));
+    }
+    setDispatchMode(mode);
+    setPicks([]);
+  }
 
   // 数字键 1-6 快捷拿取热键栏货箱，Esc 收起当前手头箱子或夹板
   useEffect(() => {
@@ -455,13 +475,22 @@ function Game({
     if (dispatchMode === 'market') {
       return { type: 'SELL_TO_MARKET', actionId: 'preview', payload: { picks } };
     }
+    if (dispatchMode === 'batch') {
+      return selectedBatchOrders.length >= 2
+        ? {
+            type: 'FULFILL_BATCH_ORDERS',
+            actionId: 'preview',
+            payload: { orderIds: selectedBatchOrders.map((o) => o.id), picks },
+          }
+        : null;
+    }
     if (!selectedOrder) return null;
     return {
       type: 'FULFILL_ORDER',
       actionId: 'preview',
       payload: { orderId: selectedOrder.id, picks },
     };
-  }, [pickingActive, dispatchMode, selectedOrder, picks]);
+  }, [pickingActive, dispatchMode, selectedOrder, selectedBatchOrders, picks]);
 
   const outboundPreview = useMemo(() => {
     if (!outboundAction || picks.length === 0) return null;
@@ -469,20 +498,26 @@ function Game({
   }, [state, outboundAction, picks]);
 
   const recommendedSlotIds = useMemo(() => {
-    if (!pickingActive || dispatchMode !== 'order' || !fifoOn || !selectedOrder) {
-      return new Set<SlotId>();
-    }
-    return new Set(recommendFifoPicks(state, selectedOrder).map((p) => p.slotId));
-  }, [pickingActive, dispatchMode, fifoOn, selectedOrder, state]);
+    if (!pickingActive || !fifoOn) return new Set<SlotId>();
+    const recommended =
+      dispatchMode === 'batch' && selectedBatchOrders.length >= 2
+        ? recommendBatchFifoPicks(state, selectedBatchOrders)
+        : dispatchMode === 'order' && selectedOrder
+          ? recommendFifoPicks(state, selectedOrder)
+          : [];
+    return new Set(recommended.map((p) => p.slotId));
+  }, [pickingActive, dispatchMode, fifoOn, selectedOrder, selectedBatchOrders, state]);
 
   const pickingOrderDemand = useMemo(() => {
-    if (!pickingActive || dispatchMode !== 'order' || !selectedOrder) return undefined;
+    if (!pickingActive || dispatchMode === 'market') return undefined;
+    const orders =
+      dispatchMode === 'batch' ? selectedBatchOrders : selectedOrder ? [selectedOrder] : [];
     const map = new Map<SkuId, number>();
-    for (const item of selectedOrder.items) {
+    for (const item of orders.flatMap((o) => o.items)) {
       map.set(item.skuId, (map.get(item.skuId) ?? 0) + item.quantity);
     }
     return map;
-  }, [pickingActive, dispatchMode, selectedOrder]);
+  }, [pickingActive, dispatchMode, selectedOrder, selectedBatchOrders]);
 
   function handlePickSlot(slotId: SlotId) {
     if (!outboundAction) return;
@@ -492,15 +527,18 @@ function Game({
       setPicks(picks.filter((p) => p.slotId !== slotId));
       return;
     }
-    const demand =
-      dispatchMode === 'order' && selectedOrder
-        ? selectedOrder.items
-            .filter((i) => i.skuId === batch.skuId)
-            .reduce((n, i) => n + i.quantity, 0)
-        : undefined;
+    const demand = pickingOrderDemand?.get(batch.skuId);
     const picked = picks
       .filter((p) => wh.slots[p.slotId].batch?.skuId === batch.skuId)
       .reduce((n, p) => n + p.quantity, 0);
+    if (dispatchMode === 'batch' && (demand === undefined || demand <= picked)) {
+      setToast({
+        text:
+          demand === undefined ? '所选订单没有这项商品' : '该商品已配齐，可先调减已选货箱的数量',
+        bad: true,
+      });
+      return;
+    }
     const qty =
       demand && demand > picked
         ? Math.min(batch.quantity, demand - picked)
@@ -514,6 +552,7 @@ function Game({
     if (!outboundAction || !outboundPreview?.ok) return;
     if (act(outboundAction)) {
       setPicks([]);
+      if (dispatchMode === 'batch') setBatchOrderIds([]);
       if (dispatchMode === 'order' && selectedOrder) {
         const nextOrder = openOrders.find((o) => o.id !== selectedOrder.id);
         setSelectedOrderId(nextOrder?.id);
@@ -744,7 +783,7 @@ function Game({
                 className="hotbar-action-btn primary"
                 onClick={() => {
                   setHeldBatchId(null);
-                  setDispatchMode('order');
+                  changeDispatchMode('order');
                   setOverlay('dispatch');
                 }}
               >
@@ -784,12 +823,19 @@ function Game({
         <DispatchClipboard
           state={state}
           mode={dispatchMode}
-          onModeChange={(m) => {
-            setDispatchMode(m);
-            setPicks([]);
-          }}
+          onModeChange={changeDispatchMode}
           orders={openOrders}
           selectedOrder={selectedOrder}
+          selectedBatchOrders={selectedBatchOrders}
+          onToggleBatchOrder={(id) => {
+            const ids = selectedBatchOrders.map((o) => o.id);
+            setBatchOrderIds(
+              ids.includes(id) ? ids.filter((selected) => selected !== id) : [...ids, id],
+            );
+            setPicks([]);
+          }}
+          demand={pickingOrderDemand}
+          preview={outboundPreview}
           onSelectOrder={(id) => {
             setSelectedOrderId(id);
             setPicks([]);
@@ -882,7 +928,7 @@ function Game({
                 <li>
                   <b>白天发运</b>{' '}
                   打开「按单出库拣货」停靠右侧工单夹板，直接点左侧像素货架货箱加入路线，再派叉车进过道铲货装车。缺货或缺车时去外租亭或向
-                  B 仓敲窗协商。
+                  B 仓敲窗协商。选「波次合单」可把 2～3 单合成一趟，夹板会对比加上分拣费后是否划算。
                 </li>
                 <li>
                   <b>晚间订货</b>{' '}

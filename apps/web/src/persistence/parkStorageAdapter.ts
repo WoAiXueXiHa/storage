@@ -54,6 +54,8 @@ function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fi
       return { batchId: id, slotId, quantity: positive };
     case 'FULFILL_ORDER':
       return { orderId: id, picks };
+    case 'FULFILL_BATCH_ORDERS':
+      return { orderIds: (v) => Array.isArray(v) && v.every(id), picks };
     case 'SELL_TO_MARKET':
       return { picks };
     case 'RENT_PUBLIC_FORKLIFT':
