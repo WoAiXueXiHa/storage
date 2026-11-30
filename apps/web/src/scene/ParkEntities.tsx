@@ -363,7 +363,7 @@ export const ParkEntities = memo(function ParkEntities({
       {LAYOUT.map((layout) => {
         const meta = SLOT_WORLD_MAP[layout.id];
         const { displayBatch: batch, inboundPending } = projectedSlots[layout.id];
-        const pick = pickedSlots.find((p) => p.slotId === layout.id);
+        const pick = pickingActive ? pickedSlots.find((p) => p.slotId === layout.id) : undefined;
         const isRecommended = pickingActive && recommendedSlotIds.has(layout.id);
         const isDemandMatch =
           pickingActive &&

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   getNeighborObservation,
   LAYOUT,
+  SKUS,
   type InventoryBatch,
   type Pick,
   type Point,
@@ -214,8 +215,10 @@ export function ParkScene({
     overlay,
     open,
     onPutawaySlot,
+    onPickSlot,
     onNearSlotChange,
     onDismissDispatch,
+    slots: wh.slots,
   });
   latestRef.current = {
     obstacles,
@@ -224,8 +227,10 @@ export function ParkScene({
     overlay,
     open,
     onPutawaySlot,
+    onPickSlot,
     onNearSlotChange,
     onDismissDispatch,
+    slots: wh.slots,
   };
 
   // 全屏覆盖（Cover）与平滑摄像机变换
@@ -347,16 +352,26 @@ export function ParkScene({
         destination.current = null;
         lookAtTarget.current = null;
       }
-      if (
-        latestRef.current.overlay === null &&
-        (e.code === 'KeyE' || e.key.toLowerCase() === 'e') &&
-        !e.repeat
-      ) {
+      if ((e.code === 'KeyE' || e.key.toLowerCase() === 'e') && !e.repeat) {
+        const curOverlay = latestRef.current.overlay;
         const curHeld = latestRef.current.heldBatch;
         const curSlot = latestRef.current.nearSlotId;
+        if (curOverlay === 'dispatch') {
+          if (curSlot && latestRef.current.slots[curSlot].batch) {
+            e.preventDefault();
+            latestRef.current.onPickSlot(curSlot);
+          }
+          return;
+        }
+        if (curOverlay !== null) return;
         if (curHeld && curSlot) {
           e.preventDefault();
           latestRef.current.onPutawaySlot(curSlot);
+          return;
+        }
+        if (!curHeld && curSlot && latestRef.current.slots[curSlot].batch) {
+          e.preventDefault();
+          latestRef.current.onPickSlot(curSlot);
           return;
         }
         const station = nearbyStation(position.current);
@@ -711,6 +726,11 @@ export function ParkScene({
           {heldBatch && nearSlotId ? (
             <button type="button" onClick={() => onPutawaySlot(nearSlotId)}>
               <kbd>E</kbd> 放入 {nearSlotId}
+            </button>
+          ) : nearSlotId && projectedSlots[nearSlotId].displayBatch ? (
+            <button type="button" onClick={() => onPickSlot(nearSlotId)}>
+              <kbd>E</kbd> 拣选 {nearSlotId} ·{' '}
+              {SKUS[projectedSlots[nearSlotId].displayBatch!.skuId].name}
             </button>
           ) : (
             near && (

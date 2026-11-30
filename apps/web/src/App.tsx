@@ -520,9 +520,69 @@ function Game({
   }, [pickingActive, dispatchMode, selectedOrder, selectedBatchOrders]);
 
   function handlePickSlot(slotId: SlotId) {
-    if (!outboundAction) return;
     const batch = wh.slots[slotId].batch;
     if (!batch) return;
+    if (!pickingActive) {
+      if (park.phase === 'bidding') {
+        setToast({ text: '上午暗标阶段暂不能出库，请先前往急单公告板开标', bad: false });
+        return;
+      }
+      if (park.phase === 'evening') {
+        setToast({ text: '晚间已打烊，请回办公桌订货并进入明天', bad: false });
+        return;
+      }
+      setHeldBatchId(null);
+      if (park.phase === 'morning' || openOrders.length === 0) {
+        setDispatchMode('market');
+        setPicks([{ slotId, quantity: batch.quantity }]);
+        setOverlay('dispatch');
+        return;
+      }
+      if (dispatchMode === 'batch' && selectedBatchOrders.length >= 2) {
+        const demand = selectedBatchOrders
+          .flatMap((o) => o.items)
+          .filter((i) => i.skuId === batch.skuId)
+          .reduce((n, i) => n + i.quantity, 0);
+        const picked = picks
+          .filter((p) => wh.slots[p.slotId].batch?.skuId === batch.skuId)
+          .reduce((n, p) => n + p.quantity, 0);
+        if (!picks.some((p) => p.slotId === slotId) && demand > picked) {
+          setPicks([...picks, { slotId, quantity: Math.min(batch.quantity, demand - picked) }]);
+        } else if (demand === 0) {
+          setToast({ text: '已打开波次夹板 · 当前波次不含该商品', bad: false });
+        }
+        setOverlay('dispatch');
+        return;
+      }
+      const targetOrder = selectedOrder?.items.some((i) => i.skuId === batch.skuId)
+        ? selectedOrder
+        : openOrders.find((o) => o.items.some((i) => i.skuId === batch.skuId));
+      if (targetOrder) {
+        const switching = dispatchMode !== 'order' || targetOrder.id !== selectedOrder?.id;
+        setDispatchMode('order');
+        setSelectedOrderId(targetOrder.id);
+        const basePicks = switching ? [] : picks;
+        const demand = targetOrder.items
+          .filter((i) => i.skuId === batch.skuId)
+          .reduce((n, i) => n + i.quantity, 0);
+        const picked = basePicks
+          .filter((p) => wh.slots[p.slotId].batch?.skuId === batch.skuId)
+          .reduce((n, p) => n + p.quantity, 0);
+        if (!basePicks.some((p) => p.slotId === slotId) && demand > picked) {
+          setPicks([...basePicks, { slotId, quantity: Math.min(batch.quantity, demand - picked) }]);
+        } else if (switching) {
+          setPicks(basePicks);
+        }
+        setOverlay('dispatch');
+      } else {
+        setDispatchMode('market');
+        setPicks([{ slotId, quantity: batch.quantity }]);
+        setOverlay('dispatch');
+        setToast({ text: '当前待发订单不含该商品，已切至「自由市场」准备出售', bad: false });
+      }
+      return;
+    }
+    if (!outboundAction) return;
     if (picks.some((p) => p.slotId === slotId)) {
       setPicks(picks.filter((p) => p.slotId !== slotId));
       return;
