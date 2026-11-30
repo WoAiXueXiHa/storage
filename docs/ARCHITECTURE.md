@@ -214,6 +214,31 @@
 - **日终湿度**取结算当日室外湿度，晴 48%、云 66%、雨 88%。自然通风时 `nextH = round(curH * 0.4 + outdoorH * 0.6)`。密封时 `nextH = min(92, curH + (雨天 ? 5 : 2))`。仅当 `nextH > 75`，常温架、重型架上的礼盒额外减寿 1 天，家电每格收 10 元防潮除锈费。每个受罚格记一次 `humidityViolations`。互容与超湿惩罚独立叠加，寿命耗尽按原批次进价计入当日损耗。B-1 冷藏架和月台均不参与超湿惩罚。
 - 两仓分别在园区当日活动与日账记录上述违规格数、生石灰支出 `desiccantSpend` 和家电养护费 `maintenanceFees`。库存养护评分将互容、超湿与温控错放合计为养护违规次数，沿用原温控项的归一化与权重。邻仓与同种子基准在晴天湿度超过 60% 时开窗，云天、雨天闭库。
 
+#### 园区储位优化与设施改造（M9）
+
+拆单与波次费用比较沿用同一日的越库免单额度。拆单时分别计算每趟涉及的月台批数，再对所有趟合计使用一次剩余额度。
+
+早间和白天可执行 `RELOCATE_SLOT { fromSlotId, toSlotId, quantity }`。依次检验同格、货格存在、源格有货、正整数件数且不超余量、重货仅入重型架。目标非空时，只有 SKU、剩余寿命、单位进价相同且双方均无隐藏次品的批次可合并。合并保留目标批号和质量记录，入库日取较早者。整批移入空位保留原批号，拆批移入空位按上架规则生成批号并按比例分摊次品。空格与合并均受目标有效容量约束。失败依次返回 `ERR_SAME_SLOT`、`ERR_SLOT_NOT_FOUND`、`ERR_INSUFFICIENT_STOCK`、`ERR_INVALID_QUANTITY`、`ERR_WEIGHT_EXCEEDS_RACK`、`ERR_SLOT_OCCUPIED`、`ERR_SLOT_CAPACITY_EXCEEDED` 或 `ERR_INSUFFICIENT_CASH`，不改状态。
+
+同巷道步数为两格 accessY 之差的绝对值。跨巷道步数为 `|x1-x2| + min(y1+y2-2, 10-y1-y2)`，坐标取通道站立点。实际步数入 totalSteps，短驳费 `max(2, steps) × SKU 单步费率` 扣现金并入 putawayFees，搬运件数入 handledUnits，无需发运班次。移入后与相邻格冲突时发出 WARN_INCOMPATIBLE_ADJACENT 并累计一次 compatibilityViolations，当晚上架养护检查另计。
+
+`analyzeEiqSlotting(state, windowDays = 7)` 按生成日统计玩家最近含今天的连续七天老单及中标急单，包含已完成、过期与开放订单。IQ 为 SKU 件数之和，IK 为出现的订单行数，EQ 为单均件数，EN 为单均不同 SKU 数。无订单时均值为 0。按 IK、IQ 降序排列，同分沿用 SKU_IDS 顺序，每两名分别归入 A、B、C。C 占前排（y=2）即建议腾位；A 在深排（y=4）且匹配架区前排有空格或 C 货时建议前移，占用的 C 格须先腾空。
+
+`UPGRADE_FACILITY { facilityId }` 在早间、白天和晚间可用，每仓独立且每项限购一次。暗标、未知设施、重复购买与余额不足分别返回 ERR_WRONG_PHASE、ERR_INVALID_FACILITY、ERR_ALREADY_UPGRADED、ERR_INSUFFICIENT_CASH。造价计入采购支出，晚间购买同步更新当日收盘。park.upgrades 初始为两仓各一空数组。M8 存档按原动作重放核验，未购买过设施的旧快照补入两仓空清单。
+
+| 设施          | 造价（元） | 效果                                                                                                   |
+| ------------- | ---------: | ------------------------------------------------------------------------------------------------------ |
+| aisle_tier_A2 |        600 | A-2 常温架增设二层横梁                                                                                 |
+| aisle_tier_A1 |        550 | A-1 常温架增设二层横梁                                                                                 |
+| aisle_tier_C1 |        750 | C-1 托盘架增设二层横梁                                                                                 |
+| aisle_tier_B1 |        850 | B-1 冷藏架增设二层横梁                                                                                 |
+| dock_canopy   |        550 | 当日剩余免单批数为 max(0, 2 − 已越库批数)，超出部分每批 3 元。月台过夜每批 5 元，月台生鲜每夜减寿 2 天 |
+| air_curtain   |        650 | 晴天取 min(62, round(0.4 × 库湿 + 0.6 × 48))，阴雨取 min(62, 库湿 + 1)。每个占用冷藏格日耗电费 6 元    |
+
+单列堆垛的可堆层数为 `min(floor(H/h), floor(W/w), 1 + floor(Wcrush/w))`。H 为有效净高，h 为单件高度，W 为该列允许承重，w 为单件重量，Wcrush 为底层包装可承受的上方重量。
+
+游戏将三项约束折算成每格件数。`slotEffectiveCapacity(state, owner, slotId, skuId)` 统一约束手动上架、快捷上架和移库。经典仓或未加固巷道使用基础容量。加固巷道的有效容量为 `floor(基础容量 × 包装倍率)`，饮料、粮油、家电为 1.5 倍（30、15、9），零食、鲜奶、车厘子为 1.25 倍（18、18、15）。地面仍为 24 格，每格存放一个批次。
+
 ### 4.4 B 仓（AI 邻居）可观测边界、3 种性格与双向协商
 
 - **矮围栏肉眼可见信息 `getNeighborObservation(state)`**（人–机同构观测，严禁暴露现金/底牌）：
