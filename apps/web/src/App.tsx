@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createParkState,
   dispatchAction,
@@ -19,7 +19,12 @@ import {
 } from '@storage/game-core';
 import { ParkStorageAdapter, type SaveFileV2 } from './persistence/parkStorageAdapter';
 import { ParkScene } from './scene/ParkScene';
-import { routeToWorldPoints, SLOT_WORLD_MAP, STATIONS, type Station } from './scene/parkWorld';
+import {
+  buildSlotPreviewRoute,
+  createFleetSimulation,
+  flushFleetSimulation,
+} from './scene/fleetTraffic';
+import { STATIONS, type Station } from './scene/parkWorld';
 import { getBeijingLightingMode } from './scene/beijingLighting';
 import { Dialog, Quantity, money, warningText } from './ui';
 import {
@@ -28,8 +33,7 @@ import {
   phaseTitles,
   type Act,
   type ActiveOverlay,
-  type ForkliftMission,
-  type ForkliftStop,
+  recordFleetAction,
   type ParkGame,
 } from './parkUi';
 import { DispatchClipboard } from './stations/DispatchClipboard';
@@ -104,38 +108,6 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
     notes.push('已租入 ' + action.payload.count + ' 台叉车');
   if (action.type === 'ENTER_BIDDING') notes.push('上午暗标已开始');
   return [...new Set(notes)].join(' · ');
-}
-
-function buildOutboundStops(
-  tripPath: readonly Point[],
-  picks: readonly Pick[],
-  slots: ParkGame['warehouses']['player']['slots'],
-  popupText: string,
-): ForkliftStop[] {
-  const worldPts = routeToWorldPoints(tripPath);
-  const stops: ForkliftStop[] = [];
-  const pickQueue = picks
-    .map((p) => {
-      const meta = SLOT_WORLD_MAP[p.slotId];
-      const skuId = slots[p.slotId].batch?.skuId;
-      return { pt: meta.aislePoint, skuId };
-    })
-    .filter((x): x is { pt: Point; skuId: SkuId } => !!x.skuId);
-
-  for (let i = 0; i < worldPts.length; i++) {
-    const pt = worldPts[i]!;
-    const matched = pickQueue.find(
-      (q) => Math.abs(q.pt.x - pt.x) < 12 && Math.abs(q.pt.y - pt.y) < 30,
-    );
-    const isLast = i === worldPts.length - 1;
-    stops.push({
-      x: pt.x,
-      y: pt.y,
-      carrySku: isLast ? null : matched?.skuId,
-      popupText: isLast ? popupText : undefined,
-    });
-  }
-  return stops;
 }
 
 export function App() {
@@ -303,8 +275,10 @@ function Game({
   const [picks, setPicks] = useState<Pick[]>([]);
   const [fifoOn, setFifoOn] = useState(false);
 
-  // 园区行驶叉车动画任务
-  const [missions, setMissions] = useState<ForkliftMission[]>([]);
+  const simulationRef = useRef<ReturnType<typeof createFleetSimulation> | null>(null);
+  if (!simulationRef.current) simulationRef.current = createFleetSimulation(fleet);
+  const sim = simulationRef.current;
+  useEffect(() => () => flushFleetSimulation(sim), [sim]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setLight(getBeijingLightingMode()), 60_000);
@@ -364,74 +338,19 @@ function Game({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [overlay, heldBatchId, wh.staging]);
 
-  const enqueueMission = useCallback((mission: ForkliftMission) => {
-    setMissions((prev) => [...prev.slice(-3), mission]);
-  }, []);
-
-  const finishMission = useCallback((id: string) => {
-    setMissions((prev) => prev.filter((m) => m.id !== id));
-  }, []);
-
   const act: Act = useCallback(
     (input) => {
       const action = { ...input, actionId: file.seed + '-' + (state.version + 1) };
       const result = dispatchAction(state, action);
       if (!result.ok) {
-        setToast({ text: result.error.code + ' · ' + result.error.message, bad: true });
+        console.debug(result.error.code, result.error.message);
+        setToast({ text: result.error.message, bad: true });
         return false;
       }
       const nextState = result.nextState as ParkGame;
+      recordFleetAction(sim, state, action, result);
       update({ ...file, state: nextState });
       setToast({ text: receipt(action, result), bad: false });
-
-      // 若是快捷理货，生成叉车沿过道穿梭动画
-      if (action.type === 'QUICK_PUTAWAY') {
-        const putEvents = result.events.filter((e) => e.type === 'PUTAWAY_COMPLETED');
-        if (putEvents.length > 0) {
-          const stops: ForkliftStop[] = [{ x: 486, y: 404 }];
-          for (const ev of putEvents.slice(0, 4)) {
-            if (ev.type !== 'PUTAWAY_COMPLETED') continue;
-            const meta = SLOT_WORLD_MAP[ev.slotId];
-            const placedSku = nextState.warehouses.player?.slots[ev.slotId].batch?.skuId;
-            stops.push({ x: meta.aislePoint.x, y: 294, carrySku: placedSku ?? null });
-            stops.push({
-              x: meta.aislePoint.x,
-              y: meta.aislePoint.y,
-              carrySku: null,
-              popupText: `+${ev.quantity} ${ev.slotId}`,
-            });
-            stops.push({ x: meta.aislePoint.x, y: 294 });
-          }
-          stops.push({ x: 392, y: 288, carrySku: null });
-          enqueueMission({
-            id: 'quick-' + Date.now(),
-            sprite: 'forklift',
-            stops,
-            speed: 280,
-          });
-        }
-      }
-
-      // 若邻仓借车成交，B 仓叉车驰援进场
-      if (
-        (action.type === 'NEGOTIATE_NEIGHBOR' || action.type === 'RESPOND_NEIGHBOR_REQUEST') &&
-        result.parkEvents?.some((ev) => ev.type === 'NEIGHBOR_DEAL') &&
-        nextState.park.fleets.player.borrowedFromNeighbor > fleet.borrowedFromNeighbor
-      ) {
-        enqueueMission({
-          id: 'borrow-' + Date.now(),
-          sprite: 'forklift-neighbor',
-          stops: [
-            { x: 1194, y: 310, popupText: 'B 仓叉车驰援!' },
-            { x: 1160, y: 556 },
-            { x: 706, y: 556 },
-            { x: 706, y: 334 },
-            { x: 520, y: 312 },
-            { x: 468, y: 292 },
-          ],
-          speed: 260,
-        });
-      }
 
       if (action.type === 'SLEEP_NEXT_DAY') {
         setOverlay(null);
@@ -440,13 +359,13 @@ function Game({
       }
       return true;
     },
-    [file, state, update, fleet.borrowedFromNeighbor, enqueueMission],
+    [file, state, update, sim],
   );
 
   const openStation = useCallback(
     (id: Station) => {
       if (id === 'shelf') {
-        if (park.phase === 'dispatch') {
+        if (!wh.staging.length && park.phase === 'dispatch') {
           setHeldBatchId(null);
           setDispatchMode('order');
           setPicks([]);
@@ -482,6 +401,10 @@ function Game({
     if (!loading) setOverlay(null);
   };
 
+  const dismissDispatch = useCallback(() => {
+    setOverlay((cur) => (cur === 'dispatch' ? null : cur));
+  }, []);
+
   function openDesk(tab: number) {
     setDeskTab(tab);
     setVisit((n) => n + 1);
@@ -514,22 +437,8 @@ function Game({
   function handlePutawaySlot(slotId: SlotId) {
     if (!heldBatch) return;
     const payload = { batchId: heldBatch.batchId, slotId, quantity: heldQty };
-    const preview = previewPutaway(state, payload);
     const skuId = heldBatch.skuId;
-    if (act({ type: 'PUTAWAY', payload }) && preview.ok) {
-      const worldPts = routeToWorldPoints(preview.path);
-      const stops: ForkliftStop[] = worldPts.map((pt, i) => ({
-        x: pt.x,
-        y: pt.y,
-        carrySku: i < worldPts.length - 1 ? skuId : null,
-      }));
-      stops.push({ x: 392, y: 288, carrySku: null });
-      enqueueMission({
-        id: 'putaway-' + Date.now(),
-        sprite: 'forklift',
-        stops,
-        speed: 250,
-      });
+    if (act({ type: 'PUTAWAY', payload })) {
       const remaining = heldBatch.quantity - heldQty;
       if (remaining > 0) {
         setHeldQty(Math.min(remaining, SKUS[skuId].slotCapacity));
@@ -603,17 +512,7 @@ function Game({
 
   function handleDispatchSubmit() {
     if (!outboundAction || !outboundPreview?.ok) return;
-    const tripPath = outboundPreview.tripPath;
-    const popupText = `+${money(outboundPreview.revenue)} · ${outboundPreview.tripSteps}步`;
-    const stops = buildOutboundStops(tripPath, picks, wh.slots, popupText);
-
     if (act(outboundAction)) {
-      enqueueMission({
-        id: 'outbound-' + Date.now(),
-        sprite: fleet.publicRented > 0 ? 'forklift-rental' : 'forklift',
-        stops,
-        speed: 245,
-      });
       setPicks([]);
       if (dispatchMode === 'order' && selectedOrder) {
         const nextOrder = openOrders.find((o) => o.id !== selectedOrder.id);
@@ -626,18 +525,18 @@ function Game({
   const { routePoints, routeValid } = useMemo(() => {
     if (pickingActive && outboundPreview?.ok) {
       return {
-        routePoints: routeToWorldPoints(outboundPreview.tripPath),
+        routePoints: buildSlotPreviewRoute(picks.map((p) => p.slotId)),
         routeValid: true,
       };
     }
-    if (heldBatch && putawayPreview?.ok) {
+    if (heldBatch && activePutawaySlot && putawayPreview?.ok) {
       return {
-        routePoints: routeToWorldPoints(putawayPreview.path),
+        routePoints: buildSlotPreviewRoute([activePutawaySlot]),
         routeValid: true,
       };
     }
     return { routePoints: [] as Point[], routeValid: false };
-  }, [pickingActive, outboundPreview, heldBatch, putawayPreview]);
+  }, [pickingActive, outboundPreview, picks, heldBatch, activePutawaySlot, putawayPreview]);
 
   const statusText = [toast.text, issue].filter(Boolean).join(' · ');
 
@@ -691,8 +590,15 @@ function Game({
         onPickSlot={handlePickSlot}
         routePoints={routePoints}
         routeValid={routeValid}
-        missions={missions}
-        onMissionDone={finishMission}
+        sim={sim}
+        onDismissDispatch={dismissDispatch}
+        onHoldBatch={(id) => {
+          const b = wh.staging.find((b) => b.batchId === id);
+          if (overlay === null && b) {
+            setHeldBatchId(id);
+            setHeldQty(Math.min(b.quantity, SKUS[b.skuId].slotCapacity));
+          }
+        }}
       />
 
       {/* 右上角紧凑星露谷暖木状态盒 */}
@@ -765,7 +671,12 @@ function Game({
               </span>
               <label>
                 上架数量
-                <Quantity label="上架数量" value={heldQty} change={setHeldQty} />
+                <Quantity
+                  label="上架数量"
+                  max={Math.min(heldBatch.quantity, SKUS[heldBatch.skuId].slotCapacity)}
+                  value={heldQty}
+                  change={setHeldQty}
+                />
               </label>
               <button type="button" onClick={() => setHeldBatchId(null)}>
                 放下
@@ -868,7 +779,7 @@ function Game({
         </section>
       )}
 
-      {/* 左侧停靠窄幅木质工单夹板（白天实景拣货 / 自由市场） */}
+      {/* 右侧停靠窄幅木质工单夹板（白天实景拣货 / 自由市场） */}
       {overlay === 'dispatch' && (
         <DispatchClipboard
           state={state}
@@ -970,7 +881,7 @@ function Game({
                 </li>
                 <li>
                   <b>白天发运</b>{' '}
-                  打开「按单出库拣货」停靠左侧工单夹板，直接点右侧像素货架货箱加入路线，再派叉车进过道铲货装车。缺货或缺车时去外租亭或向
+                  打开「按单出库拣货」停靠右侧工单夹板，直接点左侧像素货架货箱加入路线，再派叉车进过道铲货装车。缺货或缺车时去外租亭或向
                   B 仓敲窗协商。
                 </li>
                 <li>

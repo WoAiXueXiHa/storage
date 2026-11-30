@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   getNeighborObservation,
+  LAYOUT,
   type InventoryBatch,
   type Pick,
   type Point,
@@ -12,11 +13,20 @@ import {
   art,
   requestText,
   type ActiveOverlay,
-  type ForkliftMission,
+  type WorldPopup,
   type ParkGame,
   type PutawayResult,
 } from '../parkUi';
-import { ParkEntities, NightLights } from './ParkEntities';
+import {
+  stepFleetSimulation,
+  consumeVisualEvents,
+  getProjectedSlot,
+  getProjectedStaging,
+  getFleetPlayerObstacles,
+  fleetRenderSnapshot,
+  type FleetSimulation,
+} from './fleetTraffic';
+import { ParkEntities, NightLights, FleetSprites, type SlotFx } from './ParkEntities';
 import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -28,6 +38,7 @@ import {
   findPath,
   findPathToNearest,
   getDynamicVehicleObstacles,
+  moveAlongRoute,
   moveWithSliding,
   distance,
   SLOT_WORLD_MAP,
@@ -47,6 +58,22 @@ const keys: Record<string, string> = {
   a: 'ArrowLeft',
   d: 'ArrowRight',
 };
+
+const codeKeys: Record<string, string> = {
+  KeyW: 'ArrowUp',
+  ArrowUp: 'ArrowUp',
+  KeyS: 'ArrowDown',
+  ArrowDown: 'ArrowDown',
+  KeyA: 'ArrowLeft',
+  ArrowLeft: 'ArrowLeft',
+  KeyD: 'ArrowRight',
+  ArrowRight: 'ArrowRight',
+};
+
+function resolveDir(e: KeyboardEvent): string | undefined {
+  const dir = codeKeys[e.code] || keys[e.key.toLowerCase()] || e.key;
+  return vectors[dir] ? dir : undefined;
+}
 
 const buildings: Record<Station, [number, number, number, number]> = {
   desk: [32, 268, 248, 152],
@@ -93,8 +120,9 @@ export interface ParkSceneProps {
   onPickSlot: (slotId: SlotId) => void;
   routePoints: readonly Point[];
   routeValid: boolean;
-  missions: readonly ForkliftMission[];
-  onMissionDone: (id: string) => void;
+  sim: FleetSimulation;
+  onHoldBatch: (id: string) => void;
+  onDismissDispatch: () => void;
 }
 
 export function ParkScene({
@@ -117,8 +145,9 @@ export function ParkScene({
   onPickSlot,
   routePoints,
   routeValid,
-  missions,
-  onMissionDone,
+  sim,
+  onHoldBatch,
+  onDismissDispatch,
 }: ParkSceneProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -133,6 +162,7 @@ export function ParkScene({
   const held = useRef(new Set<string>());
   const view = useRef({ width: 1280, height: 720, coverScale: 1, zoom: 1.04 });
   const facing = useRef(0);
+  const currentFrameRef = useRef<number>(IDLE_FRAME);
   const isMovingRef = useRef(false);
   const dustSeq = useRef(0);
   const lastStepIdx = useRef(-1);
@@ -145,7 +175,36 @@ export function ParkScene({
   const [dusts, setDusts] = useState<DustPuff[]>([]);
 
   const obs = useMemo(() => getNeighborObservation(state), [state]);
-  const obstacles = useMemo(() => getDynamicVehicleObstacles(state), [state]);
+  const [fleetVehicles, setVehicles] = useState(() => fleetRenderSnapshot(sim));
+  const fleetObstacles = useRef<ReturnType<typeof getFleetPlayerObstacles>>([]);
+  const obstacles = getDynamicVehicleObstacles(state, fleetObstacles.current);
+  const wh = state.warehouses.player!;
+  const projectedSlots = useMemo(
+    () =>
+      Object.fromEntries(
+        LAYOUT.map(({ id }) => [id, getProjectedSlot(id, wh.slots[id], sim)]),
+      ) as Record<SlotId, ReturnType<typeof getProjectedSlot>>,
+    [wh.slots, sim, sim.inventoryVersion],
+  );
+  const projectedStaging = useMemo(
+    () => getProjectedStaging(wh.staging, sim),
+    [wh.staging, sim, sim.inventoryVersion],
+  );
+  const [slotFx, setSlotFx] = useState<Partial<Record<SlotId, SlotFx>>>({});
+  const [popups, setPopups] = useState<WorldPopup[]>([]);
+  const fxSeq = useRef(0);
+  const expirations = useRef<{ until: number; slot?: SlotId; seq?: number; popup?: string }[]>([]);
+  useLayoutEffect(() => {
+    setVehicles(fleetRenderSnapshot(sim));
+    fleetObstacles.current = getFleetPlayerObstacles(sim);
+  }, [state, sim]);
+  useLayoutEffect(() => {
+    if (state.park.phase === 'evening' || state.park.phase === 'morning') {
+      setSlotFx({});
+      setPopups([]);
+      expirations.current = [];
+    }
+  }, [state.day, state.park.phase]);
 
   // 持有回调最新引用以保持动画循环稳定，不随渲染重启
   const latestRef = useRef({
@@ -156,6 +215,7 @@ export function ParkScene({
     open,
     onPutawaySlot,
     onNearSlotChange,
+    onDismissDispatch,
   });
   latestRef.current = {
     obstacles,
@@ -165,11 +225,13 @@ export function ParkScene({
     open,
     onPutawaySlot,
     onNearSlotChange,
+    onDismissDispatch,
   };
 
   // 全屏覆盖（Cover）与平滑摄像机变换
   function applyCameraAndActor(frameCol: number, idle: boolean) {
     if (!world.current || !actor.current || !sprite.current) return;
+    currentFrameRef.current = frameCol;
     const p = position.current;
     const cam = camera.current;
     const { width, height, coverScale, zoom } = view.current;
@@ -208,7 +270,7 @@ export function ParkScene({
       if (!width || !height) return;
       const coverScale = Math.max(width / WORLD_WIDTH, height / WORLD_HEIGHT);
       view.current = { ...view.current, width, height, coverScale };
-      applyCameraAndActor(isMovingRef.current ? WALK_CYCLE[0] : IDLE_FRAME, !isMovingRef.current);
+      applyCameraAndActor(currentFrameRef.current, !isMovingRef.current);
     };
     resize();
     const observer = new ResizeObserver(resize);
@@ -231,8 +293,7 @@ export function ParkScene({
     }
   }, [deskVisit]);
 
-  const movementLocked =
-    overlay === 'bulletin' || overlay === 'rental' || overlay === 'desk' || overlay === 'guide';
+  const modalLocked = overlay !== null && overlay !== 'dispatch';
 
   useEffect(() => {
     const stop = () => {
@@ -242,7 +303,7 @@ export function ParkScene({
       lookAtTarget.current = null;
     };
 
-    if (movementLocked) {
+    if (modalLocked) {
       stop();
       applyCameraAndActor(IDLE_FRAME, true);
     }
@@ -274,16 +335,23 @@ export function ParkScene({
     }
 
     function keydown(e: KeyboardEvent) {
-      if (movementLocked || e.altKey || e.ctrlKey || e.metaKey || isTypingTarget(e.target)) return;
-      const dir = keys[e.key.toLowerCase()] || e.key;
-      if (vectors[dir]) {
+      if (modalLocked || e.altKey || e.ctrlKey || e.metaKey || isTypingTarget(e.target)) return;
+      const dir = resolveDir(e);
+      if (dir) {
         e.preventDefault();
+        if (latestRef.current.overlay === 'dispatch') {
+          latestRef.current.onDismissDispatch();
+        }
         held.current.add(dir);
         route.current = [];
         destination.current = null;
         lookAtTarget.current = null;
       }
-      if (e.key.toLowerCase() === 'e' && !e.repeat) {
+      if (
+        latestRef.current.overlay === null &&
+        (e.code === 'KeyE' || e.key.toLowerCase() === 'e') &&
+        !e.repeat
+      ) {
         const curHeld = latestRef.current.heldBatch;
         const curSlot = latestRef.current.nearSlotId;
         if (curHeld && curSlot) {
@@ -300,7 +368,8 @@ export function ParkScene({
     }
 
     function keyup(e: KeyboardEvent) {
-      held.current.delete(keys[e.key.toLowerCase()] || e.key);
+      const dir = resolveDir(e);
+      if (dir) held.current.delete(dir);
     }
 
     let last = 0;
@@ -313,11 +382,43 @@ export function ParkScene({
       last = time;
 
       const p = position.current;
+      if (sim.orders.length || sim.vehicles.some((v) => v.status !== 'IDLE') || sim.visitor) {
+        stepFleetSimulation(sim, dt, p);
+        fleetObstacles.current = getFleetPlayerObstacles(sim);
+        latestRef.current.obstacles = fleetObstacles.current;
+        setVehicles(fleetRenderSnapshot(sim));
+        const events = consumeVisualEvents(sim);
+        for (const fx of events.slotFx) {
+          const seq = ++fxSeq.current,
+            until = time + 650;
+          setSlotFx((prev) => ({ ...prev, [fx.slotId]: { kind: fx.kind, fxSeq: seq } }));
+          expirations.current.push({ until, slot: fx.slotId, seq });
+        }
+        if (events.popups.length) {
+          setPopups((prev) => [...prev, ...events.popups]);
+          for (const popup of events.popups)
+            expirations.current.push({ until: time + 1650, popup: popup.id });
+        }
+      }
+      expirations.current = expirations.current.filter((e) => {
+        if (e.until > time) return true;
+        if (e.slot) {
+          const slot = e.slot;
+          setSlotFx((prev) => {
+            if (prev[slot]?.fxSeq !== e.seq) return prev;
+            const next = { ...prev };
+            delete next[slot];
+            return next;
+          });
+        }
+        if (e.popup) setPopups((prev) => prev.filter((p) => p.id !== e.popup));
+        return false;
+      });
       let next = p;
       let moveDx = 0;
       let moveDy = 0;
 
-      if (!movementLocked) {
+      if (!modalLocked) {
         const target = route.current[0];
         let dx = 0;
         let dy = 0;
@@ -333,22 +434,17 @@ export function ParkScene({
         const mag = Math.hypot(dx, dy);
         const travel = dt * WALK_SPEED;
 
-        if (target && mag <= travel) {
-          next = target;
-          route.current.shift();
-          moveDx = dx;
-          moveDy = dy;
-        } else if (mag > 0) {
-          const stepX = (dx / mag) * travel;
-          const stepY = (dy / mag) * travel;
-          moveDx = dx;
-          moveDy = dy;
-          if (target) {
-            next = { x: p.x + stepX, y: p.y + stepY };
-          } else {
-            next = moveWithSliding(p, stepX, stepY, latestRef.current.obstacles);
-          }
-        }
+        if (mag > 0) {
+          const step = Math.min(travel, mag);
+          const sx = (dx / mag) * step,
+            sy = (dy / mag) * step;
+          const move = target ? moveAlongRoute : moveWithSliding;
+          next = move(p, sx, sy, latestRef.current.obstacles);
+          moveDx = next.x - p.x;
+          moveDy = next.y - p.y;
+          if (target && distance(next, target) < 0.01) route.current.shift();
+          else if (target && step > 0 && moveDx === 0 && moveDy === 0) stop();
+        } else if (target) route.current.shift();
       }
 
       const moved = distance(p, next);
@@ -415,38 +511,49 @@ export function ParkScene({
       window.removeEventListener('blur', stop);
       stop();
     };
-  }, [movementLocked]);
+  }, [modalLocked, sim]);
 
-  function walkTo(target: Point, station: Station | null = null) {
-    held.current.clear();
-    if (station) {
-      const exact = findPath(position.current, target, obstacles);
-      if (exact.length > 0) {
-        route.current = exact;
-        destination.current = station;
-        lookAtTarget.current = target;
+  const walkTo = useCallback(
+    (target: Point, station: Station | null = null) => {
+      if (modalLocked) return;
+      if (latestRef.current.overlay === 'dispatch') {
+        latestRef.current.onDismissDispatch();
+      }
+      const obstacles = fleetObstacles.current;
+      held.current.clear();
+      if (station) {
+        const exact = findPath(position.current, target, obstacles);
+        if (exact.length > 0) {
+          route.current = exact;
+          destination.current = station;
+          lookAtTarget.current = target;
+          return;
+        }
+      }
+      const res = findPathToNearest(position.current, target, obstacles);
+      route.current = res.path;
+      destination.current = res.path.length ? station : null;
+      lookAtTarget.current = res.snapped ? target : null;
+    },
+    [modalLocked],
+  );
+
+  const handleSlotClick = useCallback(
+    (slotId: SlotId) => {
+      if (heldBatch) {
+        onPutawaySlot(slotId);
         return;
       }
-    }
-    const res = findPathToNearest(position.current, target, obstacles);
-    route.current = res.path;
-    destination.current = res.path.length ? station : null;
-    lookAtTarget.current = res.snapped ? target : null;
-  }
-
-  function handleSlotClick(slotId: SlotId) {
-    if (heldBatch) {
-      onPutawaySlot(slotId);
-      return;
-    }
-    if (pickingActive) {
-      onPickSlot(slotId);
-      return;
-    }
-    const meta = SLOT_WORLD_MAP[slotId];
-    walkTo(meta.standPoint);
-    lookAtTarget.current = { x: meta.cx, y: meta.cy };
-  }
+      if (pickingActive) {
+        onPickSlot(slotId);
+        return;
+      }
+      const meta = SLOT_WORLD_MAP[slotId];
+      walkTo(meta.standPoint);
+      lookAtTarget.current = { x: meta.cx, y: meta.cy };
+    },
+    [heldBatch, onPutawaySlot, pickingActive, onPickSlot, walkTo],
+  );
 
   return (
     <section
@@ -458,10 +565,7 @@ export function ParkScene({
         const nextZoom = Math.min(1.75, Math.max(1.0, view.current.zoom + delta));
         if (nextZoom !== view.current.zoom) {
           view.current.zoom = nextZoom;
-          applyCameraAndActor(
-            isMovingRef.current ? WALK_CYCLE[0] : IDLE_FRAME,
-            !isMovingRef.current,
-          );
+          applyCameraAndActor(currentFrameRef.current, !isMovingRef.current);
         }
       }}
     >
@@ -474,7 +578,13 @@ export function ParkScene({
           backgroundImage: 'url(' + art('park-world-safe') + ')',
         }}
         onClick={(e) => {
-          if (movementLocked) return;
+          if (modalLocked) return;
+          if (
+            document.activeElement instanceof HTMLElement &&
+            isTypingTarget(document.activeElement)
+          ) {
+            document.activeElement.blur();
+          }
           const box = e.currentTarget.getBoundingClientRect();
           const scale = view.current.coverScale * view.current.zoom;
           walkTo({
@@ -499,10 +609,19 @@ export function ParkScene({
           recommendedSlotIds={recommendedSlotIds}
           routePoints={routePoints}
           routeValid={routeValid}
-          missions={missions}
-          onMissionDone={onMissionDone}
+          projectedSlots={projectedSlots}
+          projectedStaging={projectedStaging}
+          slotFx={slotFx}
+          popups={popups}
+          onHoldBatch={onHoldBatch}
         />
 
+        <FleetSprites
+          vehicles={fleetVehicles}
+          fleet={state.park.fleets.player}
+          phase={state.park.phase}
+          neighborIdle={obs.idleForklifts}
+        />
         {/* 步态轻尘粒子 */}
         {dusts.map((d) => (
           <span
@@ -540,13 +659,20 @@ export function ParkScene({
           const [left, top, width, height] = buildings[id];
           const walk = (e: React.MouseEvent) => {
             e.stopPropagation();
+            if (modalLocked) return;
+            if (overlay === 'dispatch') {
+              onDismissDispatch();
+            }
             if (distance(position.current, s) <= 44) {
               open(id);
             } else {
               walkTo(s, id);
             }
           };
-          const showMarker = overlay === null || (overlay === 'neighbor' && id === 'neighbor');
+          const showMarker =
+            overlay === null ||
+            (overlay === 'dispatch' && id !== 'shelf') ||
+            (overlay === 'neighbor' && id === 'neighbor');
           const markerPos = id === 'desk' ? { x: 222, y: 318 } : s;
           return (
             <div key={id}>
@@ -606,6 +732,8 @@ export function ParkScene({
             className={dir}
             onPointerDown={(e) => {
               e.preventDefault();
+              if (modalLocked) return;
+              if (overlay === 'dispatch') onDismissDispatch();
               e.currentTarget.setPointerCapture(e.pointerId);
               route.current = [];
               destination.current = null;

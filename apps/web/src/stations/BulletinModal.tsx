@@ -93,6 +93,7 @@ export function BulletinModal({ state, act }: StationProps) {
               <button
                 type="button"
                 className="wax-seal-btn"
+                disabled={goods === '' || service === '' || (bidPreview !== null && !bidPreview.ok)}
                 onClick={() => act({ type: 'SUBMIT_RUSH_BID', payload: bid })}
               >
                 ★ 盖章投出密封暗标

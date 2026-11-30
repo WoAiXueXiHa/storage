@@ -1,4 +1,11 @@
 import {
+  syncFleetRoster,
+  flushFleetSimulation,
+  getProjectedStaging,
+  enqueueTransportOrder,
+  type FleetSimulation,
+} from './scene/fleetTraffic';
+import {
   type ActionFailure,
   type GameAction,
   type GameState,
@@ -6,7 +13,7 @@ import {
   type ParkState,
   type Point,
   type PutawayPreview,
-  type SkuId,
+  type ActionResult,
   SKUS,
 } from '@storage/game-core';
 
@@ -19,20 +26,6 @@ export type Act = (command: WithoutId<GameAction>) => boolean;
 export interface StationProps {
   state: ParkGame;
   act: Act;
-}
-
-export interface ForkliftStop {
-  x: number;
-  y: number;
-  carrySku?: SkuId | null;
-  popupText?: string;
-}
-
-export interface ForkliftMission {
-  id: string;
-  sprite: 'forklift' | 'forklift-neighbor' | 'forklift-rental';
-  stops: ForkliftStop[];
-  speed?: number;
 }
 
 export interface WorldPopup {
@@ -81,4 +74,68 @@ export interface WorldRoutePreview {
   points: Point[];
   label?: string;
   ok: boolean;
+}
+
+/** Translate one committed action into physical trips, using only confirmed quantities and receipts. */
+export function recordFleetAction(
+  sim: FleetSimulation,
+  before: ParkGame,
+  action: GameAction,
+  result: Extract<ActionResult, { ok: true }>,
+) {
+  const after = result.nextState as ParkGame;
+  const wh = before.warehouses.player!,
+    next = after.warehouses.player!;
+  if (wh.staging !== next.staging)
+    sim.stagingOrder = getProjectedStaging(wh.staging, sim).map((b) => b.batchId);
+  syncFleetRoster(sim, after.park.fleets.player);
+  if (action.type === 'SETTLE_EVENING' || action.type === 'SLEEP_NEXT_DAY') {
+    flushFleetSimulation(sim);
+    return;
+  }
+  if (action.type === 'PUTAWAY' || action.type === 'QUICK_PUTAWAY') {
+    // QUICK_PUTAWAY processes staging in order, including partial batches split across slots.
+    const sources = wh.staging.map((batch) => ({
+      batch,
+      used: batch.quantity - (next.staging.find((b) => b.batchId === batch.batchId)?.quantity ?? 0),
+    }));
+    for (const e of result.events)
+      if (e.type === 'PUTAWAY_COMPLETED') {
+        const batch = next.slots[e.slotId].batch!;
+        const source = sources.find((s) => s.used > 0 && s.batch.skuId === batch.skuId)!;
+        source.used -= e.quantity;
+        enqueueTransportOrder(sim, {
+          kind: 'putaway',
+          source: source.batch,
+          lot: { slotId: e.slotId, batch, quantity: e.quantity },
+        });
+      }
+  }
+  const deal = result.parkEvents?.some((e) => e.type === 'NEIGHBOR_DEAL');
+  if (deal && action.type === 'NEGOTIATE_NEIGHBOR' && action.payload.topic === 'buy_stock') {
+    const batches = next.staging.filter(
+      (b) => !wh.staging.some((old) => old.batchId === b.batchId),
+    );
+    enqueueTransportOrder(sim, { kind: 'neighbor_buy', batches });
+  }
+  const sale = result.events.find((e) => e.type === 'ORDER_FULFILLED' || e.type === 'MARKET_SALE');
+  const picks =
+    action.type === 'FULFILL_ORDER' || action.type === 'SELL_TO_MARKET'
+      ? action.payload.picks
+      : deal && action.type === 'NEGOTIATE_NEIGHBOR' && action.payload.topic === 'sell_expiring'
+        ? [action.payload]
+        : deal && action.type === 'RESPOND_NEIGHBOR_REQUEST' && action.payload.accept
+          ? action.payload.picks
+          : undefined;
+  if (picks?.length)
+    enqueueTransportOrder(sim, {
+      kind: 'outbound',
+      neighbor: !!deal,
+      receipt: sale ? `装车营收 +¥${sale.revenue} · ${sale.tripSteps}步` : '已交接给 B 仓',
+      lots: picks.map(({ slotId, quantity }) => ({
+        slotId,
+        quantity,
+        batch: wh.slots[slotId].batch!,
+      })),
+    });
 }

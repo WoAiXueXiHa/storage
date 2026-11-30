@@ -45,10 +45,12 @@ export function Quantity({
   value,
   change,
   label,
+  max,
 }: {
   value: number;
   change: (n: number) => void;
   label: string;
+  max?: number;
 }) {
   return (
     <input
@@ -57,6 +59,7 @@ export function Quantity({
       type="number"
       step="1"
       min="1"
+      max={max}
       value={Number.isNaN(value) ? '' : value}
       onChange={(e) => change(e.currentTarget.valueAsNumber)}
     />

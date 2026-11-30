@@ -1,5 +1,6 @@
 import {
   SKUS,
+  availableCapacitySlots,
   calculateOrderWorkload,
   orderPenalty,
   orderRevenue,
@@ -48,6 +49,13 @@ export function DispatchClipboard({
 }: DispatchClipboardProps) {
   const wh = state.warehouses.player!;
   const phase = state.park.phase;
+  const fleet = state.park.fleets.player;
+  const cap = availableCapacitySlots(fleet);
+  const remainingSlots = cap - fleet.usedWorkloadSlots;
+  const orderWorkload = selectedOrder
+    ? calculateOrderWorkload(selectedOrder.items, selectedOrder.id.startsWith('rush-'))
+    : 0;
+  const capacityShort = mode === 'order' && !!selectedOrder && remainingSlots < orderWorkload;
   const orderCanDispatch = phase === 'dispatch' && !!selectedOrder;
   const marketCanSell = phase === 'morning' || phase === 'dispatch';
 
@@ -183,6 +191,12 @@ export function DispatchClipboard({
                     >
                       ★ FIFO 推荐{fifoOn ? '已开' : '高亮'}
                     </button>
+                    {capacityShort && (
+                      <div className="clipboard-capacity-alert" role="alert">
+                        ⚠ 今日叉车班次已满（本单需 {orderWorkload} 格，剩余 {remainingSlots}/{cap}{' '}
+                        格）。请按方向键或直接点左侧「外租亭与市集」租车，或前往「B 仓协商窗」借车。
+                      </div>
+                    )}
                   </section>
                 )}
               </>
@@ -227,6 +241,7 @@ export function DispatchClipboard({
                       <Quantity
                         label={p.slotId + '拣货数量'}
                         value={p.quantity}
+                        max={b.quantity}
                         change={(q) => onChangePickQty(p.slotId, q)}
                       />
                       <button
@@ -275,12 +290,20 @@ export function DispatchClipboard({
           className="primary dispatch-go-btn"
           disabled={
             picks.length === 0 ||
-            (mode === 'order' ? !orderCanDispatch : !marketCanSell) ||
+            (mode === 'order'
+              ? !orderCanDispatch || capacityShort || !preview?.ok || !preview.complete
+              : !marketCanSell) ||
             (preview !== null && !preview.ok)
           }
           onClick={onDispatch}
         >
-          {mode === 'market' ? '派叉车售出装车' : '派叉车发运'}
+          {mode === 'market'
+            ? '派叉车售出装车'
+            : capacityShort
+              ? '运力不足 · 请先租车或借车'
+              : preview?.ok && preview.complete
+                ? '派叉车发运'
+                : '配齐订单后即可发运'}
         </button>
         {mode === 'order' && phase !== 'dispatch' && (
           <small className="clipboard-phase-tip">上午暗标开标后即可正式发运</small>

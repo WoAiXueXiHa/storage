@@ -25,6 +25,10 @@ export type Station = keyof typeof STATIONS;
 export const stationIds = Object.keys(STATIONS) as Station[];
 
 export type Rect = readonly [number, number, number, number];
+export const BAY_TEMP_0: Point = { x: 342, y: 438 };
+export function forkliftFootprint({ x, y }: Point): Rect {
+  return [x - 27, y - 12, x + 27, y + 6];
+}
 
 // 人物脚底中心可站立走廊（已连通 A-1/A-2、A-2/冷库、冷库/C-1 与冷库门前横廊）
 const paths: readonly Rect[] = [
@@ -73,7 +77,7 @@ export const SLOT_WORLD_MAP: Record<SlotId, SlotWorldMeta> = Object.fromEntries(
     let standX = 122;
     let standY: number = AISLE_STAND_Y[tier]!;
     let aisleX = 122;
-    let aisleY: number = [202, 128, 54][tier]!;
+    let aisleY: number = AISLE_STAND_Y[tier]!;
 
     if (slot.id.startsWith('A-1')) {
       x = isLeft ? 24 : 56;
@@ -84,7 +88,7 @@ export const SLOT_WORLD_MAP: Record<SlotId, SlotWorldMeta> = Object.fromEntries(
       x = isLeft ? 158 : 212;
       w = 46;
       standX = isLeft ? 134 : 284;
-      aisleX = 295;
+      aisleX = isLeft ? 122 : 295;
     } else if (slot.id.startsWith('B-1')) {
       x = isLeft ? 348 : 424;
       w = 66;
@@ -93,7 +97,7 @@ export const SLOT_WORLD_MAP: Record<SlotId, SlotWorldMeta> = Object.fromEntries(
       standX = isLeft ? 306 : 532;
       standY = [228, 166, 108][tier]!;
       aisleX = 420;
-      aisleY = [262, 248, 236][tier]!;
+      aisleY = 266;
     } else {
       x = isLeft ? 566 : 612;
       w = 42;
@@ -137,19 +141,13 @@ function hitsStaticPallet(p: Point): boolean {
   return insideRect(p, PALLET_BOX) && circleIntersectsRect(p, ACTOR_RADIUS, PALLET_CORE);
 }
 
-export function getDynamicVehicleObstacles(state: ParkGame): Rect[] {
-  const fleet = state.park.fleets.player;
-  const activeOwned = Math.max(0, fleet.ownedCount - fleet.lentToNeighbor);
-  const obstacles: Rect[] = [];
-  if (activeOwned > 0) {
-    // 作业/备勤中的自备叉车停于 A 仓主干道左上空档，避开 SPAWN 与货架过道入口
-    obstacles.push([356, 276, 424, 308]);
-  }
-  if (fleet.publicRented > 0) {
-    // 公共外租叉车进场停靠在主干道东北侧，避开 C-1 过道与东门洞
-    obstacles.push([574, 274, 636, 306]);
-  }
-  return obstacles;
+export function getDynamicVehicleObstacles(
+  state: ParkGame,
+  fleetObstacles?: readonly Rect[],
+): readonly Rect[] {
+  if (fleetObstacles) return fleetObstacles;
+  const { publicRented, borrowedFromNeighbor } = state.park.fleets.player;
+  return publicRented + borrowedFromNeighbor > 0 ? [forkliftFootprint(BAY_TEMP_0)] : [];
 }
 
 export function isWalkable(p: Point, obstacles: readonly Rect[] = []): boolean {
@@ -239,6 +237,9 @@ function canStep(p: Point, q: Point, obstacles: readonly Rect[]): boolean {
     }
     return false;
   }
+  if (obstacles.length > 0 && !isWalkable(p, obstacles) && !hitsStaticPallet(p)) {
+    return canWalkBetween(p, q, []);
+  }
   return canWalkBetween(p, q, obstacles);
 }
 
@@ -314,6 +315,17 @@ export function moveWithSliding(
   }
 
   return current;
+}
+
+export function moveAlongRoute(
+  pos: Point,
+  dx: number,
+  dy: number,
+  obstacles: readonly Rect[],
+): Point {
+  const direct = { x: pos.x + dx, y: pos.y + dy };
+  if (isWalkable(direct, obstacles) && canWalkBetween(pos, direct, obstacles)) return direct;
+  return moveWithSliding(pos, dx, dy, obstacles);
 }
 
 const STEP = 8;
@@ -448,14 +460,14 @@ export function findPathToNearest(
 // 将 game-core 逻辑网格坐标转换为像素坐标，用于地面 Return Routing 虚线与叉车动画
 export function gridPointToWorld(pt: Point, isColdAisle = false): Point {
   if (pt.x === DOCK.x && pt.y === DOCK.y) {
-    return { x: 512, y: 412 };
+    return { x: 406, y: 406 };
   }
   const aisleX = pt.x <= 2 ? 122 : pt.x <= 5 ? 295 : pt.x <= 8 ? 420 : 536;
   if (pt.y === FRONT_CROSS_AISLE_Y) {
     return { x: aisleX, y: 294 };
   }
   const tier = Math.max(0, Math.min(2, pt.y - 2));
-  const y = isColdAisle || pt.x === 7 ? [262, 248, 236][tier]! : [202, 128, 54][tier]!;
+  const y = isColdAisle || pt.x === 7 ? 266 : AISLE_STAND_Y[tier]!;
   return { x: aisleX, y };
 }
 
@@ -479,7 +491,9 @@ export function routeToWorldPoints(path: readonly Point[]): Point[] {
     const next = path[i + 1];
 
     if (pt.x === DOCK.x && pt.y === DOCK.y) {
-      push({ x: 512, y: 412 });
+      if (prev) push({ x: 398, y: 406 });
+      push({ x: 406, y: 406 });
+      if (next) push({ x: 398, y: 406 });
       continue;
     }
 
@@ -487,7 +501,7 @@ export function routeToWorldPoints(path: readonly Point[]): Point[] {
       const fromDock = prev && prev.x === DOCK.x && prev.y === DOCK.y;
       const toDock = next && next.x === DOCK.x && next.y === DOCK.y;
       if (fromDock) {
-        push({ x: 512, y: 294 });
+        push({ x: 398, y: 294 });
         if (next && next.x === 4 && next.y >= 2) {
           push({ x: 295, y: 294 });
         }
@@ -497,7 +511,7 @@ export function routeToWorldPoints(path: readonly Point[]): Point[] {
         if (prev && prev.x === 4 && prev.y >= 2) {
           push({ x: 295, y: 294 });
         }
-        push({ x: 512, y: 294 });
+        push({ x: 398, y: 294 });
         continue;
       }
     }

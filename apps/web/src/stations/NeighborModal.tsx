@@ -184,6 +184,7 @@ function OfferForm({
                     <Quantity
                       label={s.id + '供货数量'}
                       value={picked.quantity}
+                      max={s.batch!.quantity}
                       change={(q) =>
                         setPicks(picks.map((p) => (p === picked ? { ...p, quantity: q } : p)))
                       }
@@ -222,7 +223,12 @@ function OfferForm({
           <button
             type="button"
             className="primary"
-            disabled={talk.closed || (topic === 'sell_expiring' && !fresh.length)}
+            disabled={
+              Number.isNaN(price) ||
+              (topic === 'respond_request' && request?.topic === 'buy_stock' && !picks.length) ||
+              talk.closed ||
+              (topic === 'sell_expiring' && !fresh.length)
+            }
             onClick={offer}
           >
             递出报价

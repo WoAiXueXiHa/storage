@@ -1,8 +1,9 @@
-import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useMemo, type CSSProperties } from 'react';
 import {
-  calculateFleetFees,
   LAYOUT,
+  PARK_ECONOMY,
   SKUS,
+  type FleetDayState,
   type InventoryBatch,
   type NeighborObservation,
   type Pick,
@@ -11,13 +12,17 @@ import {
   type SkuId,
   type SlotId,
 } from '@storage/game-core';
+import { art, type ParkGame, type PutawayResult, type WorldPopup } from '../parkUi';
 import {
-  art,
-  type ForkliftMission,
-  type ParkGame,
-  type PutawayResult,
-  type WorldPopup,
-} from '../parkUi';
+  FORKLIFT_W,
+  FORKLIFT_H,
+  MIN_VEHICLE_SEP,
+  BAY_TEMP_1,
+  BAY_LENT_0,
+  BAY_LENT_1,
+  type fleetRenderSnapshot,
+  type getProjectedSlot,
+} from './fleetTraffic';
 import { money } from '../ui';
 import { SLOT_WORLD_MAP } from './parkWorld';
 
@@ -97,132 +102,124 @@ function ColdRoomCutaway() {
   );
 }
 
-function AnimatedForklift({
-  mission,
-  onPopup,
-  onDone,
+export function FleetSprites({
+  vehicles,
+  fleet,
+  phase,
+  neighborIdle,
 }: {
-  mission: ForkliftMission;
-  onPopup: (popup: WorldPopup) => void;
-  onDone: (id: string) => void;
+  vehicles: ReturnType<typeof fleetRenderSnapshot>;
+  fleet: FleetDayState;
+  phase: ParkGame['park']['phase'];
+  neighborIdle: number;
 }) {
-  const [pos, setPos] = useState<Point>(() => mission.stops[0] ?? { x: 480, y: 400 });
-  const [facingLeft, setFacingLeft] = useState(false);
-  const [carrySku, setCarrySku] = useState<SkuId | null>(mission.stops[0]?.carrySku ?? null);
-  const onPopupRef = useRef(onPopup);
-  const onDoneRef = useRef(onDone);
-  onPopupRef.current = onPopup;
-  onDoneRef.current = onDone;
+  const rented = fleet.publicRented;
+  const clear = (p: Point) =>
+    vehicles.every((v) => Math.hypot(v.pos.x - p.x, v.pos.y - p.y) >= MIN_VEHICLE_SEP);
 
-  useEffect(() => {
-    const stops = mission.stops;
-    if (stops.length === 0) {
-      onDoneRef.current(mission.id);
-      return;
-    }
-    const first = stops[0]!;
-    setPos({ x: first.x, y: first.y });
-    setCarrySku(first.carrySku ?? null);
-    if (first.popupText) {
-      onPopupRef.current({
-        id: `${mission.id}-0`,
-        x: first.x,
-        y: first.y - 54,
-        text: first.popupText,
-        tone: 'gold',
-      });
-    }
-    if (stops.length === 1) {
-      const t = window.setTimeout(() => onDoneRef.current(mission.id), 450);
-      return () => clearTimeout(t);
-    }
+  const shiftRemaining = new Map<string, number>();
+  let usedLeft = fleet.usedWorkloadSlots;
+  const rank = { owned: 0, rental: 1, borrowed: 2 } as const;
+  const activeCrew = vehicles
+    .filter((v) => !v.lent && !v.id.startsWith('delivery-'))
+    .sort((a, b) => rank[a.kind] - rank[b.kind] || a.id.localeCompare(b.id));
+  for (const v of activeCrew) {
+    const usedHere = Math.min(PARK_ECONOMY.slotsPerForklift, usedLeft);
+    usedLeft -= usedHere;
+    shiftRemaining.set(v.id, PARK_ECONOMY.slotsPerForklift - usedHere);
+  }
 
-    let segmentIndex = 0;
-    let progress = 0;
-    let lastTime = 0;
-    let raf = 0;
-    const speed = mission.speed ?? 235;
-
-    function step(time: number) {
-      const dt = lastTime ? Math.min((time - lastTime) / 1000, 0.05) : 0;
-      lastTime = time;
-
-      const from = stops[segmentIndex]!;
-      const to = stops[segmentIndex + 1]!;
-      const segLen = Math.hypot(to.x - from.x, to.y - from.y);
-
-      if (Math.abs(to.x - from.x) > 4) {
-        setFacingLeft(to.x < from.x);
-      }
-
-      if (segLen <= 1) {
-        progress = 1;
-      } else {
-        progress += (speed * dt) / segLen;
-      }
-
-      if (progress >= 1) {
-        setPos({ x: to.x, y: to.y });
-        if (to.carrySku !== undefined) {
-          setCarrySku(to.carrySku);
-        }
-        if (to.popupText) {
-          onPopupRef.current({
-            id: `${mission.id}-${segmentIndex + 1}`,
-            x: to.x,
-            y: to.y - 58,
-            text: to.popupText,
-            tone: to.popupText.startsWith('+') ? 'gold' : 'good',
-          });
-        }
-        segmentIndex += 1;
-        progress = 0;
-        if (segmentIndex >= stops.length - 1) {
-          onDoneRef.current(mission.id);
-          return;
-        }
-      } else {
-        setPos({
-          x: from.x + (to.x - from.x) * progress,
-          y: from.y + (to.y - from.y) * progress,
-        });
-      }
-
-      raf = requestAnimationFrame(step);
-    }
-
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [mission]);
-
-  const w = 96;
-  const h = 84;
   return (
-    <div
-      className="active-forklift"
-      style={{
-        left: pos.x - w / 2,
-        top: pos.y - h + 14,
-        width: w,
-        height: h,
-        zIndex: Math.round(pos.y),
-        transform: facingLeft ? 'scaleX(-1)' : undefined,
-      }}
-      aria-hidden="true"
-    >
-      <img className="active-forklift-body" src={art(mission.sprite)} alt="" draggable={false} />
-      {carrySku && (
-        <img
-          className="active-forklift-cargo"
-          src={art('sku-' + carrySku)}
-          alt=""
-          draggable={false}
+    <>
+      {!rented && clear(BAY_TEMP_1) && (
+        <Sprite
+          name="forklift-rental"
+          x={BAY_TEMP_1.x - FORKLIFT_W / 2}
+          y={BAY_TEMP_1.y - FORKLIFT_H + 14}
+          w={FORKLIFT_W}
+          h={FORKLIFT_H}
+          zIndex={BAY_TEMP_1.y}
+          label="公共外租展示车"
         />
       )}
-    </div>
+      {[BAY_LENT_1, BAY_LENT_0]
+        .slice(0, neighborIdle)
+        .filter(clear)
+        .map((p) => (
+          <Sprite
+            key={p.x}
+            name="forklift-neighbor"
+            x={p.x - 36}
+            y={p.y - 50}
+            w={FORKLIFT_W}
+            h={FORKLIFT_H}
+            zIndex={356}
+            label="B 仓闲车"
+          />
+        ))}
+      {vehicles.map((v) => {
+        const rem = shiftRemaining.get(v.id);
+        const exhausted = rem === 0 && v.status === 'IDLE';
+        const showShiftBadge =
+          rem !== undefined &&
+          v.status === 'IDLE' &&
+          (exhausted || phase === 'dispatch' || fleet.usedWorkloadSlots > 0);
+        return (
+          <div
+            key={v.id}
+            className={
+              'active-forklift ' + v.status.toLowerCase() + (exhausted ? ' shift-exhausted' : '')
+            }
+            style={
+              {
+                left: v.pos.x - FORKLIFT_W / 2,
+                top: v.pos.y - FORKLIFT_H + 14,
+                width: FORKLIFT_W,
+                height: FORKLIFT_H,
+                zIndex: Math.round(v.pos.y),
+                '--lift': -4 * Math.sin(Math.PI * v.actionProgress) + 'px',
+              } as CSSProperties
+            }
+          >
+            <div
+              className="forklift-forks"
+              style={{ transform: v.facingLeft ? 'scaleX(-1)' : undefined }}
+            >
+              <img
+                className="active-forklift-body"
+                src={art(v.sprite)}
+                alt={v.lent ? '借出叉车' : exhausted ? '叉车（今日满班）' : '叉车'}
+                draggable={false}
+              />
+              {(v.status === 'LOADING' || v.status === 'UNLOADING') && (
+                <img className="forklift-tines" src={art(v.sprite)} alt="" draggable={false} />
+              )}
+              {v.carry && (
+                <img
+                  className="active-forklift-cargo"
+                  src={art('sku-' + v.carry.skuId)}
+                  alt={SKUS[v.carry.skuId].name}
+                  draggable={false}
+                />
+              )}
+            </div>
+            {v.carry && <span className="active-forklift-qty">×{v.carry.quantity}</span>}
+            {v.status === 'WAITING_TRAFFIC' && <span className="forklift-wait-badge">让行</span>}
+            {showShiftBadge && (
+              <span className={'forklift-shift-badge ' + (exhausted ? 'exhausted' : '')}>
+                {exhausted ? '今日满班' : `余${rem}格`}
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </>
   );
 }
-
+export interface SlotFx {
+  kind: 'added' | 'removed';
+  fxSeq: number;
+}
 export interface ParkEntitiesProps {
   state: ParkGame;
   obs: NeighborObservation;
@@ -239,8 +236,11 @@ export interface ParkEntitiesProps {
   recommendedSlotIds: ReadonlySet<SlotId>;
   routePoints: readonly Point[];
   routeValid: boolean;
-  missions: readonly ForkliftMission[];
-  onMissionDone: (id: string) => void;
+  projectedSlots: Record<SlotId, ReturnType<typeof getProjectedSlot>>;
+  projectedStaging: readonly InventoryBatch[];
+  slotFx: Partial<Record<SlotId, SlotFx>>;
+  popups: readonly WorldPopup[];
+  onHoldBatch: (id: string) => void;
 }
 
 function buildDistinctSegments(
@@ -306,100 +306,16 @@ export const ParkEntities = memo(function ParkEntities({
   recommendedSlotIds,
   routePoints,
   routeValid,
-  missions,
-  onMissionDone,
+  projectedSlots,
+  projectedStaging,
+  slotFx,
+  popups,
+  onHoldBatch,
 }: ParkEntitiesProps) {
   const wh = state.warehouses.player!;
   const { park } = state;
-  const fleet = park.fleets.player;
-  const { workingOwned } = calculateFleetFees(fleet);
-
-  // 检测货格前后变化，触发实景出现/消失动效和世界飘字
-  const prevSlotsRef = useRef<Record<
-    string,
-    { batchId: string; qty: number; skuId: SkuId }
-  > | null>(null);
-  const [slotFx, setSlotFx] = useState<Record<string, 'added' | 'removed'>>({});
-  const [popups, setPopups] = useState<WorldPopup[]>([]);
-
-  const pushPopup = (popup: WorldPopup) => {
-    setPopups((prev) => [...prev.slice(-6), popup]);
-    window.setTimeout(() => {
-      setPopups((prev) => prev.filter((p) => p.id !== popup.id));
-    }, 1650);
-  };
-
-  useEffect(() => {
-    const nextSnap: Record<string, { batchId: string; qty: number; skuId: SkuId }> = {};
-    for (const layout of LAYOUT) {
-      const b = wh.slots[layout.id].batch;
-      if (b) nextSnap[layout.id] = { batchId: b.batchId, qty: b.quantity, skuId: b.skuId };
-    }
-
-    const prevSnap = prevSlotsRef.current;
-    prevSlotsRef.current = nextSnap;
-    if (!prevSnap) return;
-
-    const fxUpdates: Record<string, 'added' | 'removed'> = {};
-    const newPopups: WorldPopup[] = [];
-    const now = Date.now();
-
-    for (const layout of LAYOUT) {
-      const id = layout.id;
-      const before = prevSnap[id];
-      const after = nextSnap[id];
-      const meta = SLOT_WORLD_MAP[id];
-
-      if (!before && after) {
-        fxUpdates[id] = 'added';
-        newPopups.push({
-          id: `${now}-${id}-in`,
-          x: meta.cx,
-          y: meta.y - 6,
-          text: `+${after.qty} ${SKUS[after.skuId].name}!`,
-          tone: 'good',
-        });
-      } else if (before && !after) {
-        fxUpdates[id] = 'removed';
-        newPopups.push({
-          id: `${now}-${id}-out`,
-          x: meta.cx,
-          y: meta.y - 6,
-          text: `-${before.qty} 已铲出`,
-          tone: 'gold',
-        });
-      } else if (before && after && before.qty !== after.qty) {
-        const diff = after.qty - before.qty;
-        fxUpdates[id] = diff > 0 ? 'added' : 'removed';
-        newPopups.push({
-          id: `${now}-${id}-chg`,
-          x: meta.cx,
-          y: meta.y - 6,
-          text: diff > 0 ? `+${diff} ${SKUS[after.skuId].name}` : `${diff} 已拣出`,
-          tone: diff > 0 ? 'good' : 'gold',
-        });
-      }
-    }
-
-    if (Object.keys(fxUpdates).length > 0) {
-      setSlotFx((prev) => ({ ...prev, ...fxUpdates }));
-      window.setTimeout(() => {
-        setSlotFx((prev) => {
-          const copy = { ...prev };
-          for (const k of Object.keys(fxUpdates)) delete copy[k];
-          return copy;
-        });
-      }, 650);
-    }
-    for (const p of newPopups) {
-      pushPopup(p);
-    }
-  }, [wh.slots]);
-
+  const segments = useMemo(() => buildDistinctSegments(routePoints), [routePoints]);
   const activePutawaySlot = heldBatch ? (hoveredSlot ?? nearSlotId) : null;
-  const activeOwnedMissionCount = missions.filter((m) => m.sprite === 'forklift').length;
-  const activeRentalMissionCount = missions.filter((m) => m.sprite === 'forklift-rental').length;
-
   return (
     <>
       {/* 透明剖面 4°C 冷藏库 */}
@@ -412,7 +328,7 @@ export const ParkEntities = memo(function ParkEntities({
           viewBox="0 0 1420 768"
           aria-hidden="true"
         >
-          {buildDistinctSegments(routePoints).map((seg, i) => (
+          {segments.map((seg, i) => (
             <line
               key={'out-' + i}
               className="route-outline"
@@ -422,7 +338,7 @@ export const ParkEntities = memo(function ParkEntities({
               y2={seg.y2}
             />
           ))}
-          {buildDistinctSegments(routePoints).map((seg, i) => (
+          {segments.map((seg, i) => (
             <line
               key={'dash-' + i}
               className="route-dash"
@@ -446,8 +362,7 @@ export const ParkEntities = memo(function ParkEntities({
       {/* 24 格大尺寸实景货架与交互层 */}
       {LAYOUT.map((layout) => {
         const meta = SLOT_WORLD_MAP[layout.id];
-        const slot = wh.slots[layout.id];
-        const batch = slot.batch;
+        const { displayBatch: batch, inboundPending } = projectedSlots[layout.id];
         const pick = pickedSlots.find((p) => p.slotId === layout.id);
         const isRecommended = pickingActive && recommendedSlotIds.has(layout.id);
         const isDemandMatch =
@@ -473,12 +388,22 @@ export const ParkEntities = memo(function ParkEntities({
           isDemandMatch ? 'slot-match' : '',
           isRecommended ? 'slot-fifo' : '',
           isExpiring ? 'slot-expiring' : '',
-          fx ? `slot-fx-${fx}` : '',
+          fx ? `slot-fx-${fx.kind}` : '',
         ]
           .filter(Boolean)
           .join(' ');
 
         const boxSize = layout.rackType === 'chilled' ? 44 : layout.id.startsWith('A-1') ? 32 : 40;
+
+        const slotTitle = batch
+          ? `${layout.id} · ${SKUS[batch.skuId].name} ×${batch.quantity} · ${
+              batch.remainingDays === null
+                ? '长期耐储'
+                : isExpiring
+                  ? '⚠ 保质期仅剩 1 天，今晚过夜将报废，建议优先出库或匀给 B 仓'
+                  : `剩余保质期 ${batch.remainingDays} 天`
+            }`
+          : `${layout.id} · ${inboundPending ? '叉车正在运入中' : '空货位'}`;
 
         return (
           <button
@@ -486,10 +411,11 @@ export const ParkEntities = memo(function ParkEntities({
             type="button"
             className={classes}
             style={{ left: meta.x, top: meta.y, width: meta.w, height: meta.h }}
+            title={slotTitle}
             aria-label={
               batch
                 ? `${layout.id} ${SKUS[batch.skuId].name} × ${batch.quantity}`
-                : `${layout.id} 空货位`
+                : `${layout.id} ${inboundPending ? '运入中' : '空货位'}`
             }
             onMouseEnter={() => onHoverSlot(layout.id)}
             onMouseLeave={() => onHoverSlot(null)}
@@ -498,8 +424,15 @@ export const ParkEntities = memo(function ParkEntities({
               onSlotClick(layout.id);
             }}
           >
+            {fx?.kind === 'removed' && (
+              <i key={'rm-' + fx.fxSeq} className="slot-removal-flash" aria-hidden="true" />
+            )}
+            {inboundPending && !batch && <span className="slot-inbound-reserved">运入中</span>}
             {batch && (
-              <div className="slot-crate-wrap">
+              <div
+                key={'crate-' + (fx?.kind === 'added' ? fx.fxSeq : 0)}
+                className="slot-crate-wrap"
+              >
                 <img
                   className={'slot-crate ' + (isExpiring ? 'expiry' : '')}
                   src={art('sku-' + batch.skuId)}
@@ -507,9 +440,9 @@ export const ParkEntities = memo(function ParkEntities({
                   draggable={false}
                   style={{ width: boxSize, height: boxSize }}
                 />
+                {isExpiring && <span className="slot-expiry-tag">临期1天</span>}
                 <span className={'slot-qty-badge ' + (isExpiring ? 'urgent' : '')}>
                   ×{batch.quantity}
-                  {isExpiring ? ' 1天!' : ''}
                 </span>
               </div>
             )}
@@ -534,11 +467,17 @@ export const ParkEntities = memo(function ParkEntities({
       })}
 
       {/* 月台暂存托盘堆垛（按脚底 y 排序） */}
-      {wh.staging.slice(0, 6).map((b, i) => {
+      {projectedStaging.slice(0, 6).map((b, i) => {
         const y = 384 + Math.floor(i / 3) * 22;
         const isExpiring = b.remainingDays === 1;
         return (
-          <div
+          <button
+            type="button"
+            disabled={!wh.staging.some((logical) => logical.batchId === b.batchId)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onHoldBatch(b.batchId);
+            }}
             key={b.batchId}
             className={
               'staging-world-crate ' + (heldBatch?.batchId === b.batchId ? 'selected' : '')
@@ -552,67 +491,14 @@ export const ParkEntities = memo(function ParkEntities({
               draggable={false}
             />
             <span className={'slot-qty-badge ' + (isExpiring ? 'urgent' : '')}>×{b.quantity}</span>
-          </div>
+          </button>
         );
       })}
-      {wh.staging.length > 6 && (
+      {projectedStaging.length > 6 && (
         <b className="world-count" style={{ left: 568, top: 416, zIndex: 430 }}>
-          +{wh.staging.length - 6}
+          +{projectedStaging.length - 6}
         </b>
       )}
-
-      {/* 静态自备叉车（根据动画占用情况隐藏正在跑任务的台数，防止出现分身） */}
-      {Array.from({ length: fleet.ownedCount }, (_, i) => {
-        const lent = i < fleet.lentToNeighbor;
-        const work = !lent && i < workingOwned;
-        if (work && activeOwnedMissionCount > 0 && i === 0) return null;
-        const x = lent ? 1190 + 100 * i : work ? 344 + (i % 2) * 140 : 66 + 168 * i;
-        const y = lent ? 390 : work ? 244 : 468;
-        const w = work ? 94 : 112;
-        const h = work ? 82 : 98;
-        return (
-          <Sprite
-            key={i}
-            name="forklift"
-            label={lent ? '自备车借出' : work ? '作业中' : '自备车停泊'}
-            x={x}
-            y={y}
-            w={w}
-            h={h}
-            zIndex={Math.round(y + h - 12)}
-            className="fleet-vehicle"
-          />
-        );
-      })}
-
-      {/* 公共外租叉车 */}
-      {!(fleet.publicRented > 0 && activeRentalMissionCount > 0) && (
-        <Sprite
-          name="forklift-rental"
-          x={fleet.publicRented ? 562 : 774}
-          y={fleet.publicRented ? 242 : 396}
-          w={fleet.publicRented ? 86 : 94}
-          h={fleet.publicRented ? 78 : 88}
-          zIndex={fleet.publicRented ? 306 : 480}
-          className="fleet-vehicle"
-          label={'公共外租车 · 已租 ' + fleet.publicRented + ' 台'}
-        />
-      )}
-      {fleet.publicRented > 1 && (
-        <b className="world-count" style={{ left: 618, top: 244, zIndex: 310 }}>
-          ×{fleet.publicRented}
-        </b>
-      )}
-
-      {/* 活跃行驶中的叉车任务 */}
-      {missions.map((mission) => (
-        <AnimatedForklift
-          key={mission.id}
-          mission={mission}
-          onPopup={pushPopup}
-          onDone={onMissionDone}
-        />
-      ))}
 
       {/* 早晚月台泊车与防溜车轮挡安全锥 */}
       {(park.phase === 'morning' || park.phase === 'evening') && (
@@ -629,20 +515,6 @@ export const ParkEntities = memo(function ParkEntities({
           />
         </>
       )}
-
-      {/* B 仓闲置叉车 */}
-      {Array.from({ length: obs.idleForklifts }, (_, i) => (
-        <Sprite
-          key={i}
-          name="forklift-neighbor"
-          x={1194 + 114 * i}
-          y={300}
-          w={84}
-          h={78}
-          zIndex={368}
-          label="B 仓闲车"
-        />
-      ))}
 
       {/* B 仓货架占用可视 */}
       {sections.map((kind, row) => {
