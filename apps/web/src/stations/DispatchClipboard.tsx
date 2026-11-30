@@ -1,6 +1,7 @@
 import {
   SKUS,
   ECONOMY,
+  freeCrossDockBatches,
   availableCapacitySlots,
   calculateOrderWorkload,
   orderPenalty,
@@ -103,6 +104,7 @@ export function DispatchClipboard({
   onClose,
 }: DispatchClipboardProps) {
   const wh = state.warehouses.player!;
+  const freeBatches = freeCrossDockBatches(state);
   const phase = state.park.phase;
   const fleet = state.park.fleets.player;
   const cap = availableCapacitySlots(fleet);
@@ -240,7 +242,8 @@ export function DispatchClipboard({
                     {dockLots.length > 0 && (
                       <fieldset className="dock-picks">
                         <legend>
-                          ⚡ 月台越库直发（0 步 · ¥{ECONOMY.crossDockFeePerBatch}/批）
+                          ⚡ 月台越库直发（0 步 · ¥{ECONOMY.crossDockFeePerBatch}/批
+                          {freeBatches > 0 && ` · 今日余 ${freeBatches} 批免费`}）
                         </legend>
                         {dockLots.map((batch) => {
                           const pick = stagingPicks.find((p) => p.batchId === batch.batchId);

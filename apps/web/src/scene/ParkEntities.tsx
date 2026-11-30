@@ -1,6 +1,8 @@
 import { memo, useMemo, type CSSProperties } from 'react';
 import {
   LAYOUT,
+  analyzeEiqSlotting,
+  hasSecondTier,
   PARK_ECONOMY,
   SKUS,
   type FleetDayState,
@@ -237,6 +239,8 @@ export interface ParkEntitiesProps {
   onHoverSlot: (slotId: SlotId | null) => void;
   onSlotClick: (slotId: SlotId) => void;
   pickingActive: boolean;
+  heatActive: boolean;
+  moveSource: SlotId | null;
   pickingOrderDemand?: ReadonlyMap<SkuId, number>;
   pickedSlots: readonly Pick[];
   recommendedSlotIds: ReadonlySet<SlotId>;
@@ -307,6 +311,8 @@ export const ParkEntities = memo(function ParkEntities({
   onHoverSlot,
   onSlotClick,
   pickingActive,
+  heatActive,
+  moveSource,
   pickingOrderDemand,
   pickedSlots,
   recommendedSlotIds,
@@ -320,12 +326,19 @@ export const ParkEntities = memo(function ParkEntities({
 }: ParkEntitiesProps) {
   const wh = state.warehouses.player!;
   const { park } = state;
+  const eiq = useMemo(() => (heatActive ? analyzeEiqSlotting(state) : null), [state, heatActive]);
   const segments = useMemo(() => buildDistinctSegments(routePoints), [routePoints]);
   const activePutawaySlot = heldBatch ? (hoveredSlot ?? nearSlotId) : null;
   return (
     <>
       {/* 透明剖面 4°C 冷藏库 */}
       <ColdRoomCutaway />
+      {park.upgrades.player.includes('dock_canopy') && (
+        <span className="world-facility canopy">越库雨棚</span>
+      )}
+      {park.upgrades.player.includes('air_curtain') && (
+        <span className="world-facility curtain">恒湿风帘</span>
+      )}
 
       {/* 地面 Return Routing 虚线路径（去重线段，避免往返叠成实线） */}
       {routePoints.length > 1 && (
@@ -368,7 +381,9 @@ export const ParkEntities = memo(function ParkEntities({
       {/* 24 格大尺寸实景货架与交互层 */}
       {LAYOUT.map((layout) => {
         const meta = SLOT_WORLD_MAP[layout.id];
-        const { displayBatch: batch, inboundPending } = projectedSlots[layout.id];
+        const { displayBatch, inboundPending } = projectedSlots[layout.id];
+        const batch = heatActive ? wh.slots[layout.id].batch : displayBatch;
+        const grade = batch && eiq?.rows.find((r) => r.skuId === batch.skuId)?.grade;
         const pick = pickingActive ? pickedSlots.find((p) => p.slotId === layout.id) : undefined;
         const isRecommended = pickingActive && recommendedSlotIds.has(layout.id);
         const isDemandMatch =
@@ -397,6 +412,9 @@ export const ParkEntities = memo(function ParkEntities({
           isDemandMatch ? 'slot-match' : '',
           isRecommended ? 'slot-fifo' : '',
           isExpiring ? 'slot-expiring' : '',
+          hasSecondTier(state, 'player', layout.id) ? 'second-tier' : '',
+          eiq?.misplacedSlots.some((m) => m.slotId === layout.id) ? 'eiq-misplaced' : '',
+          heatActive && moveSource === layout.id ? 'move-source' : '',
           fx ? `slot-fx-${fx.kind}` : '',
         ]
           .filter(Boolean)
@@ -433,6 +451,7 @@ export const ParkEntities = memo(function ParkEntities({
               onSlotClick(layout.id);
             }}
           >
+            {eiq && <span className={'eiq-badge grade-' + (grade || 'empty')}>{grade || '·'}</span>}
             {fx?.kind === 'removed' && (
               <i key={'rm-' + fx.fxSeq} className="slot-removal-flash" aria-hidden="true" />
             )}
@@ -449,6 +468,15 @@ export const ParkEntities = memo(function ParkEntities({
                   draggable={false}
                   style={{ width: boxSize, height: boxSize }}
                 />
+                {batch.quantity > SKUS[batch.skuId].slotCapacity && (
+                  <img
+                    className="tier-crate"
+                    src={art('sku-' + batch.skuId)}
+                    alt="二层叠箱"
+                    draggable={false}
+                    style={{ width: boxSize, height: boxSize }}
+                  />
+                )}
                 {isExpiring && <span className="slot-expiry-tag">临期1天</span>}
                 <span className={'slot-qty-badge ' + (isExpiring ? 'urgent' : '')}>
                   ×{batch.quantity}

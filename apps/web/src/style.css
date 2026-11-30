@@ -399,6 +399,106 @@ kbd {
   background: rgba(53, 212, 82, 0.24);
 }
 
+.world-slot.second-tier {
+  border-top: 5px ridge #93a1a5;
+}
+.world-slot.eiq-misplaced {
+  outline: 3px dashed #ffac46;
+  outline-offset: -2px;
+}
+.world-slot.move-source {
+  outline: 3px solid #62e9c2;
+}
+.eiq-badge {
+  position: absolute;
+  top: -5px;
+  left: -4px;
+  z-index: 3;
+  border: 1px solid #ebdab1;
+  border-radius: 3px;
+  padding: 0 3px;
+  background: #4e4539;
+  color: white;
+  font: bold 11px/1.25 sans-serif;
+}
+.eiq-badge.grade-A {
+  background: #21614a;
+}
+.eiq-badge.grade-B {
+  background: #3e5778;
+}
+.eiq-badge.grade-empty {
+  opacity: 0.65;
+}
+.tier-crate {
+  position: absolute;
+  left: 4px;
+  bottom: 9px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.world-facility {
+  position: absolute;
+  pointer-events: none;
+  z-index: 425;
+  font-size: 11px;
+  border: 2px solid #8c6443;
+  border-radius: 3px;
+  padding: 1px 5px;
+  background: #ffe7bd;
+  color: #442d19;
+}
+.world-facility.canopy {
+  left: 442px;
+  top: 362px;
+}
+.world-facility.curtain {
+  left: 642px;
+  top: 310px;
+  background: #d3ffff;
+  box-shadow: 0 4px 12px #80e8ef;
+}
+.slotting-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 5px 0;
+}
+.slotting-toolbar button,
+.slotting-toolbar label,
+.slotting-toolbar small {
+  font-size: 12px;
+}
+.slotting-toolbar .quantity {
+  width: 4.5em;
+}
+.tabbar.desk-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+.desk-tabs button {
+  min-width: 0;
+  padding: 5px 3px;
+  white-space: normal;
+}
+.facility-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 8px;
+}
+.facility-desk table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.facility-desk th,
+.facility-desk td {
+  padding: 3px 6px;
+  text-align: left;
+  border-bottom: 1px solid var(--wood-light);
+}
+
 .slot-crate-wrap {
   position: relative;
   display: grid;

@@ -2,6 +2,7 @@ import {
   createParkState,
   dispatchAction,
   LAYOUT,
+  FACILITY_UPGRADES,
   SKU_IDS,
   type GameAction,
   type GameState,
@@ -40,6 +41,7 @@ function matches(value: unknown, schema: Fields): boolean {
 const picks = (v: unknown) =>
   Array.isArray(v) && v.every((p) => matches(p, { slotId, quantity: positive }));
 const purchase = { skuId, quantity: positive };
+const facilityId = member(Object.keys(FACILITY_UPGRADES));
 function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fields {
   const outbound: Fields = { picks };
   if (Object.hasOwn(p, 'routing')) outbound.routing = member(['return', 's-shape']);
@@ -60,6 +62,10 @@ function payloadSchema(type: GameAction['type'], p: Record<string, unknown>): Fi
       return { batchId: id, mode: member(['sample', 'full']) };
     case 'SET_VENTILATION':
       return { mode: member(['ventilate', 'seal']) };
+    case 'RELOCATE_SLOT':
+      return { fromSlotId: slotId, toSlotId: slotId, quantity: positive };
+    case 'UPGRADE_FACILITY':
+      return { facilityId };
     case 'PUTAWAY':
       return { batchId: id, slotId, quantity: positive };
     case 'FULFILL_ORDER':
@@ -146,6 +152,18 @@ function parseFile(raw: string): SaveFileV2 {
     if (!result.ok) invalid('actionLog · ' + result.error.code);
     replayed = result.nextState;
   }
+  // M8 快照少一个设施字段。只有旧协议命令可以进入此迁移。
+  if (
+    !Object.hasOwn(park, 'upgrades') &&
+    replayed.actionLog.every(
+      ({ action }) => action.type !== 'UPGRADE_FACILITY' && action.type !== 'RELOCATE_SLOT',
+    )
+  )
+    park.upgrades = { player: [], 'rival-b': [] };
+  const facilities = (v: unknown) =>
+    Array.isArray(v) && v.every(facilityId) && new Set(v).size === v.length;
+  if (!matches(park.upgrades, { player: facilities, 'rival-b': facilities }))
+    invalid('park.upgrades');
   verifySnapshot(file, { formatVersion: 2, seed, state: replayed }, 'save');
   return file as unknown as SaveFileV2;
 }

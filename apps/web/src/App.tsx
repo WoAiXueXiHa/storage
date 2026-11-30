@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createParkState,
+  FACILITY_UPGRADES,
+  slotEffectiveCapacity,
   dispatchAction,
   availableCapacitySlots,
   CRITICAL_HUMIDITY,
@@ -114,6 +116,10 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
         return [SKUS[e.batch.skuId].name + ' × ' + e.batch.quantity + ' 已到月台'];
       case 'DAY_ENDED':
         return ['第 ' + e.summary.day + ' 天已结账 · 期末现金 ' + money(e.summary.closingCash)];
+      case 'SLOT_RELOCATED':
+        return [
+          `${e.fromSlotId} → ${e.toSlotId} · 移库 ${e.quantity} 件 · ${e.steps} 步 · ${money(e.fee)}`,
+        ];
       case 'PUTAWAY_COMPLETED':
         return action.type === 'QUICK_PUTAWAY'
           ? []
@@ -127,6 +133,8 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
   if (action.type === 'SLEEP_NEXT_DAY') notes.unshift('第 ' + r.nextState.day + ' 天开工');
   if (action.type === 'RENT_PUBLIC_FORKLIFT')
     notes.push('已租入 ' + action.payload.count + ' 台叉车');
+  if (action.type === 'UPGRADE_FACILITY')
+    notes.push(FACILITY_UPGRADES[action.payload.facilityId].name + ' · 改造完成');
   if (action.type === 'ENTER_BIDDING') notes.push('上午暗标已开始');
   if (action.type === 'SET_VENTILATION')
     notes.push(action.payload.mode === 'seal' ? 'A 仓已密封' : 'A 仓已开窗通风');
@@ -280,7 +288,7 @@ function Game({
   const wh = state.warehouses.player!;
   const fleet = park.fleets.player;
   const cap = availableCapacitySlots(fleet);
-  const canAdjustHumidity = park.phase === 'morning' || park.phase === 'dispatch';
+  const canHandleStock = park.phase === 'morning' || park.phase === 'dispatch';
   const humid = park.humidity.player > CRITICAL_HUMIDITY;
   const openOrders = useMemo(() => wh.orders.filter((o) => o.status === 'open'), [wh.orders]);
 
@@ -293,6 +301,33 @@ function Game({
   // 底部热键栏手持货箱状态
   const [heldBatchId, setHeldBatchId] = useState<string | null>(null);
   const [heldQty, setHeldQty] = useState(1);
+  const [heatOn, setHeatOn] = useState(false);
+  const [moveSource, setMoveSource] = useState<SlotId | null>(null);
+  const [moveQty, setMoveQty] = useState(1);
+  const heatActive = heatOn && !heldBatchId && overlay === null && canHandleStock;
+  useEffect(() => {
+    if (!heatActive) {
+      setMoveSource(null);
+      setHeatOn(false);
+    }
+  }, [heatActive]);
+  function selectMoveSlot(slotId: SlotId) {
+    if (!moveSource) {
+      const batch = wh.slots[slotId].batch;
+      if (!batch) {
+        setToast({ text: '请选择有货的源货格', bad: true });
+        return;
+      }
+      setMoveSource(slotId);
+      setMoveQty(batch.quantity);
+    } else if (
+      act({
+        type: 'RELOCATE_SLOT',
+        payload: { fromSlotId: moveSource, toSlotId: slotId, quantity: moveQty },
+      })
+    )
+      setMoveSource(null);
+  }
   const [hoveredSlot, setHoveredSlot] = useState<SlotId | null>(null);
   const [nearSlotId, setNearSlotId] = useState<SlotId | null>(null);
 
@@ -364,7 +399,8 @@ function Game({
       if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT')) return;
 
       if (e.key === 'Escape') {
-        if (overlay === 'dispatch') setOverlay(null);
+        if (heatActive) setHeatOn(false);
+        else if (overlay === 'dispatch') setOverlay(null);
         else if (heldBatchId) setHeldBatchId(null);
         return;
       }
@@ -384,7 +420,7 @@ function Game({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [overlay, heldBatchId, wh.staging]);
+  }, [overlay, heldBatchId, wh.staging, heatActive]);
 
   const act: Act = useCallback(
     (input) => {
@@ -737,6 +773,8 @@ function Game({
         onNearSlotChange={setNearSlotId}
         onPutawaySlot={handlePutawaySlot}
         pickingActive={pickingActive}
+        moveSource={moveSource}
+        onMoveSlot={heatActive ? selectMoveSlot : undefined}
         pickingOrderDemand={pickingOrderDemand}
         pickedSlots={picks}
         recommendedSlotIds={recommendedSlotIds}
@@ -790,7 +828,7 @@ function Game({
               {humid ? '⚠ 超湿' : '库内湿度'} {park.humidity.player}% ·{' '}
               {park.ventilation.player === 'seal' ? '密封' : '通风'}
             </summary>
-            <fieldset disabled={!canAdjustHumidity} aria-label="A 仓湿度调控">
+            <fieldset disabled={!canHandleStock} aria-label="A 仓湿度调控">
               {(['ventilate', 'seal'] as const).map((mode) => (
                 <button
                   key={mode}
@@ -805,8 +843,36 @@ function Game({
                 生石灰 -{DESICCANT.reduction}% · {money(DESICCANT.fee)}
               </button>
             </fieldset>
-            {!canAdjustHumidity && <small>早间或发运时可调控</small>}
+            {!canHandleStock && <small>早间或发运时可调控</small>}
           </details>
+          {overlay === null && canHandleStock && (
+            <div className="slotting-toolbar">
+              <button
+                type="button"
+                aria-pressed={heatActive}
+                onClick={() => {
+                  setHeldBatchId(null);
+                  setHeatOn(!heatActive);
+                }}
+              >
+                EIQ 热力 / 移库
+              </button>
+              {heatActive &&
+                (moveSource ? (
+                  <label>
+                    {moveSource} → 点目标格{' '}
+                    <Quantity
+                      label="移库件数"
+                      max={wh.slots[moveSource].batch?.quantity}
+                      value={moveQty}
+                      change={setMoveQty}
+                    />
+                  </label>
+                ) : (
+                  <small>点选有货的源格</small>
+                ))}
+            </div>
+          )}
           <div className="hud-row-actions">
             <button type="button" onClick={() => openDesk(0)}>
               账簿
@@ -856,7 +922,19 @@ function Game({
                 上架数量
                 <Quantity
                   label="上架数量"
-                  max={Math.min(heldBatch.quantity, SKUS[heldBatch.skuId].slotCapacity)}
+                  max={
+                    activePutawaySlot
+                      ? Math.min(
+                          heldBatch.quantity,
+                          slotEffectiveCapacity(
+                            state,
+                            'player',
+                            activePutawaySlot,
+                            heldBatch.skuId,
+                          ),
+                        )
+                      : heldBatch.quantity
+                  }
                   value={heldQty}
                   change={setHeldQty}
                 />

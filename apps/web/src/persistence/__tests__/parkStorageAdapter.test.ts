@@ -91,7 +91,7 @@ describe('双仓园区存档边界（ParkStorageAdapter）', () => {
     expect(() => adapter.importJson(adapter.exportJson(forged))).toThrow('存档结构无效');
     expect(adapter.load()).toStrictEqual(file);
   });
-  it('质检、混合波次、S 型市集及次日运单完整往返重放', () => {
+  it('质检、混合波次、气象养护、设施与移库跨日完整往返重放', () => {
     const { adapter } = setup();
     const actions: GameAction[] = [
       {
@@ -122,6 +122,14 @@ describe('双仓园区存档边界（ParkStorageAdapter）', () => {
         actionId: 'market',
         type: 'SELL_TO_MARKET',
         payload: { picks: [{ slotId: 'B-1-01', quantity: 2 }], routing: 'return' },
+      },
+      { actionId: 'seal', type: 'SET_VENTILATION', payload: { mode: 'seal' } },
+      { actionId: 'dry', type: 'APPLY_DESICCANT', payload: {} },
+      { actionId: 'tier', type: 'UPGRADE_FACILITY', payload: { facilityId: 'aisle_tier_A2' } },
+      {
+        actionId: 'move',
+        type: 'RELOCATE_SLOT',
+        payload: { fromSlotId: 'A-2-01', toSlotId: 'A-2-06', quantity: 2 },
       },
       { actionId: 'close', type: 'SETTLE_EVENING', payload: {} },
       { actionId: 'buy', type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 6 } },
@@ -202,6 +210,19 @@ describe('双仓园区存档边界（ParkStorageAdapter）', () => {
     expect(adapter.load()).toBeNull();
   });
 
+  it('迁移 M8 空设施清单，拒绝非法、重复或与流水不符的升级', () => {
+    const { adapter, file } = setup();
+    expect(
+      adapter.importJson(JSON.stringify(file, (k, v) => (k === 'upgrades' ? undefined : v))),
+    ).toStrictEqual(file);
+    for (const ids of [['bogus'], ['dock_canopy', 'dock_canopy'], ['dock_canopy']])
+      expect(() =>
+        adapter.importJson(
+          JSON.stringify(file, (k, v) => (k === 'upgrades' ? { player: ids, 'rival-b': [] } : v)),
+        ),
+      ).toThrow('存档结构无效');
+    expect(adapter.load()).toStrictEqual(file);
+  });
   it('损坏 JSON 报错并保留本地原存档', () => {
     const { adapter, file, data } = setup();
     adapter.save(file);

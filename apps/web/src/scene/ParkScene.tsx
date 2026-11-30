@@ -114,6 +114,8 @@ export interface ParkSceneProps {
   putawayPreview: PutawayResult | null;
   onNearSlotChange: (slotId: SlotId | null) => void;
   onPutawaySlot: (slotId: SlotId) => void;
+  onMoveSlot?: (slotId: SlotId) => void;
+  moveSource: SlotId | null;
   pickingActive: boolean;
   pickingOrderDemand?: ReadonlyMap<SkuId, number>;
   pickedSlots: readonly Pick[];
@@ -139,6 +141,8 @@ export function ParkScene({
   putawayPreview,
   onNearSlotChange,
   onPutawaySlot,
+  onMoveSlot,
+  moveSource,
   pickingActive,
   pickingOrderDemand,
   pickedSlots,
@@ -218,6 +222,7 @@ export function ParkScene({
     onPickSlot,
     onNearSlotChange,
     onDismissDispatch,
+    onMoveSlot,
     slots: wh.slots,
   });
   latestRef.current = {
@@ -230,6 +235,7 @@ export function ParkScene({
     onPickSlot,
     onNearSlotChange,
     onDismissDispatch,
+    onMoveSlot,
     slots: wh.slots,
   };
 
@@ -364,6 +370,11 @@ export function ParkScene({
           return;
         }
         if (curOverlay !== null) return;
+        if (curSlot && latestRef.current.onMoveSlot) {
+          e.preventDefault();
+          latestRef.current.onMoveSlot(curSlot);
+          return;
+        }
         if (curHeld && curSlot) {
           e.preventDefault();
           latestRef.current.onPutawaySlot(curSlot);
@@ -557,6 +568,7 @@ export function ParkScene({
 
   const handleSlotClick = useCallback(
     (slotId: SlotId) => {
+      if (onMoveSlot) return onMoveSlot(slotId);
       if (heldBatch) {
         onPutawaySlot(slotId);
         return;
@@ -569,7 +581,7 @@ export function ParkScene({
       walkTo(meta.standPoint);
       lookAtTarget.current = { x: meta.cx, y: meta.cy };
     },
-    [heldBatch, onPutawaySlot, pickingActive, onPickSlot, walkTo],
+    [heldBatch, onPutawaySlot, onMoveSlot, pickingActive, onPickSlot, walkTo],
   );
 
   return (
@@ -621,6 +633,8 @@ export function ParkScene({
           onHoverSlot={onHoverSlot}
           onSlotClick={handleSlotClick}
           pickingActive={pickingActive}
+          heatActive={!!onMoveSlot}
+          moveSource={moveSource}
           pickingOrderDemand={pickingOrderDemand}
           pickedSlots={pickedSlots}
           recommendedSlotIds={recommendedSlotIds}
@@ -727,7 +741,11 @@ export function ParkScene({
               {requestText(obs.activeRequest)}
             </span>
           )}
-          {heldBatch && nearSlotId ? (
+          {onMoveSlot && nearSlotId ? (
+            <button type="button" onClick={() => onMoveSlot(nearSlotId)}>
+              <kbd>E</kbd> {moveSource ? '移入' : '选源格'} {nearSlotId}
+            </button>
+          ) : heldBatch && nearSlotId ? (
             <button type="button" onClick={() => onPutawaySlot(nearSlotId)}>
               <kbd>E</kbd> 放入 {nearSlotId}
             </button>

@@ -17,8 +17,8 @@ const percent = (n: number) =>
   n.toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
 const summaryFields = {
   revenue: '营业收入合计',
-  purchaseSpend: '采购支出',
-  putawayFees: '上架费',
+  purchaseSpend: '采购与基建支出',
+  putawayFees: '上架与移库费',
   pickingFees: '拣货费',
   baseFee: '基础房租',
   chilledFees: '冷库电费',

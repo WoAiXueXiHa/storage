@@ -1,3 +1,4 @@
+import { SLOT_WORLD_MAP } from './scene/parkWorld';
 import {
   syncFleetRoster,
   flushFleetSimulation,
@@ -138,6 +139,22 @@ export function recordFleetAction(
           lot: { slotId: e.slotId, batch, quantity: e.quantity },
         });
       }
+  }
+  const moved = result.events.find((e) => e.type === 'SLOT_RELOCATED');
+  if (moved) {
+    sim.events.slotFx.push(
+      { slotId: moved.fromSlotId, kind: 'removed' },
+      { slotId: moved.toSlotId, kind: 'added' },
+    );
+    const target = SLOT_WORLD_MAP[moved.toSlotId];
+    sim.events.popups.push({
+      id: 'fx-' + ++sim.eventSeq,
+      x: target.cx,
+      y: target.cy,
+      text: `移库 ×${moved.quantity} · ${moved.steps} 步 · −¥${moved.fee}`,
+      tone: 'gold',
+    });
+    return;
   }
   const deal = result.parkEvents?.some((e) => e.type === 'NEIGHBOR_DEAL');
   if (deal && action.type === 'NEGOTIATE_NEIGHBOR' && action.payload.topic === 'buy_stock') {

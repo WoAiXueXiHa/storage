@@ -1,6 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import {
   calculateFleetFees,
+  analyzeEiqSlotting,
+  FACILITY_UPGRADES,
+  SKUS,
+  type FacilityUpgradeId,
   evaluatePerformance,
   type PerformanceReport,
 } from '@storage/game-core';
@@ -70,6 +74,76 @@ function History({
   );
 }
 
+function Facilities({ state, act }: StationProps) {
+  const { eq, en, rows, misplacedSlots, orderCount } = analyzeEiqSlotting(state);
+  return (
+    <section className="facility-desk">
+      <h3>近 7 天订单 · {orderCount} 单</h3>
+      <p>
+        EQ 单均件数 <b>{eq.toFixed(2)}</b>　EN 单均品项 <b>{en.toFixed(2)}</b>
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>商品</th>
+            <th>IK 行次</th>
+            <th>IQ 件数</th>
+            <th>ABC</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.skuId}>
+              <th scope="row">{SKUS[r.skuId].name}</th>
+              <td>{r.ik}</td>
+              <td>{r.iq}</td>
+              <td>{r.grade}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h3>黄金位移库建议</h3>
+      {misplacedSlots.length ? (
+        <ul>
+          {misplacedSlots.map((m) => (
+            <li key={m.slotId}>
+              <b>{m.slotId}</b> {SKUS[m.skuId].name} ·{' '}
+              {m.reason === 'slow-front'
+                ? 'C 类慢流货，建议腾出前排。'
+                : 'A 类高频货，可前移至 ' + m.candidates.join('、') + '（占用格先腾空）。'}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>当前没有前排或深位错配。</p>
+      )}
+      <h3>基建改造</h3>
+      <div className="facility-cards">
+        {(Object.keys(FACILITY_UPGRADES) as FacilityUpgradeId[]).map((facilityId) => {
+          const spec = FACILITY_UPGRADES[facilityId],
+            owned = state.park.upgrades.player.includes(facilityId);
+          const locked = state.park.phase === 'bidding',
+            poor = state.warehouses.player!.cash < spec.cost;
+          return (
+            <article className="ticket" key={facilityId}>
+              <strong>{spec.name}</strong>
+              <p>{spec.effect}</p>
+              <button
+                type="button"
+                disabled={owned || locked || poor}
+                onClick={() => act({ type: 'UPGRADE_FACILITY', payload: { facilityId } })}
+              >
+                {money(spec.cost)} ·{' '}
+                {owned ? '已改造' : locked ? '暗标中' : poor ? '余额不足' : '改造'}
+              </button>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function OfficeDeskModal({
   state,
   act,
@@ -92,12 +166,14 @@ export function OfficeDeskModal({
 
   return (
     <>
-      <nav className="tabbar">
-        {['今日工单与结账', '提前期订货', '历史账本与季评', '存档与新开一局'].map((label, i) => (
-          <button type="button" key={label} aria-pressed={i === tab} onClick={() => setTab(i)}>
-            {label}
-          </button>
-        ))}
+      <nav className="tabbar desk-tabs">
+        {['工单与结账', '提前期订货', '账本与季评', '存档与开局', '基建改造与 EIQ'].map(
+          (label, i) => (
+            <button type="button" key={label} aria-pressed={i === tab} onClick={() => setTab(i)}>
+              {label}
+            </button>
+          ),
+        )}
       </nav>
       {tab === 0 && (
         <>
@@ -148,6 +224,7 @@ export function OfficeDeskModal({
       {tab === 1 && <Procurement state={state} act={act} />}
       {tab === 2 && <History state={state} exportData={exportData} />}
       {tab === 3 && saveControls}
+      {tab === 4 && <Facilities state={state} act={act} />}
     </>
   );
 }
