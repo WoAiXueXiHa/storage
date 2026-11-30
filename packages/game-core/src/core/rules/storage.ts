@@ -1,4 +1,5 @@
 import { transferLotQuality } from '../park/quality.js';
+import { slotEffectiveCapacity } from '../park/slotting.js';
 import { incompatibleNeighbors } from '../park/environment.js';
 import { SKUS } from '../../config/skus.js';
 import { calculatePathSteps, calculateTripPath, calculateSingleWaySteps } from '../pathing.js';
@@ -38,7 +39,7 @@ export function previewPutaway(
     return failure('ERR_INVALID_QUANTITY', '上架数量必须为正整数且不超过批次余量');
   }
   const sku = SKUS[batch.skuId];
-  if (quantity > sku.slotCapacity) {
+  if (quantity > slotEffectiveCapacity(state, state.activeWarehouseId, slotId, batch.skuId)) {
     return failure('ERR_SLOT_CAPACITY_EXCEEDED', '超出该商品单格容量');
   }
   if (sku.storageClass === 'heavy' && slot.rackType !== 'heavy') {
@@ -86,7 +87,10 @@ export function quickPutaway(state: GameState): ActionResult {
       );
     let remaining = batch.quantity;
     for (const slot of slots) {
-      const quantity = Math.min(remaining, sku.slotCapacity);
+      const quantity = Math.min(
+        remaining,
+        slotEffectiveCapacity(nextState, state.activeWarehouseId, slot.id, batch.skuId),
+      );
       const result = putaway(nextState, { batchId: batch.batchId, slotId: slot.id, quantity });
       if (!result.ok) return result;
       nextState = result.nextState;

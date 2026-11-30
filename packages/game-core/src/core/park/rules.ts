@@ -30,6 +30,7 @@ import {
 import { parkPutaway, parkOutbound, recordActivity } from './operations.js';
 
 import { cleanLot, drawLotQuality, inspectBatch } from './quality.js';
+import { relocateSlot, upgradeFacility } from './slotting.js';
 import {
   drawWeather,
   overnightEnvironment,
@@ -71,6 +72,7 @@ export function initializePark(
       seed,
       envRngState: forecast.envRngState,
       weather: 'sunny',
+      upgrades: { player: [], 'rival-b': [] },
       tomorrowWeather: forecast.weather,
       humidity: { player: 58, 'rival-b': 58 },
       ventilation: { player: 'seal', 'rival-b': 'seal' },
@@ -203,7 +205,7 @@ function settle(state: GameState): ActionResult {
     humidity[id] = env.humidity;
     activity[id] = {
       ...activity[id],
-      compatibilityViolations: env.compatibilityViolations,
+      compatibilityViolations: activity[id].compatibilityViolations + env.compatibilityViolations,
       humidityViolations: env.humidityViolations,
       maintenanceFees: env.maintenanceFees,
     };
@@ -211,6 +213,7 @@ function settle(state: GameState): ActionResult {
       { ...w, cash: w.cash - fees.workFees - fees.idleFees - env.maintenanceFees },
       state.day,
       env.extraDecay,
+      park.upgrades[id],
     );
     const summary = closed.summaries.at(-1)!;
     const due = closed.orders.filter((o) => o.dueDay === state.day);
@@ -336,6 +339,17 @@ export function executePark(state: GameState, action: GameAction): ActionResult 
         : wrong();
     case 'SUBMIT_RUSH_BID':
       return phase === 'morning' || phase === 'bidding' ? openBids(state, action) : wrong();
+    case 'RELOCATE_SLOT':
+      return phase === 'morning' || phase === 'dispatch'
+        ? relocateSlot(state, owner, action.payload)
+        : wrong();
+    case 'UPGRADE_FACILITY': {
+      if (phase === 'bidding') return wrong();
+      const result = upgradeFacility(state, owner, action.payload.facilityId);
+      return result.ok && phase === 'evening'
+        ? { ...result, nextState: closePurchases(result.nextState, owner) }
+        : result;
+    }
     case 'INSPECT_BATCH':
       return phase === 'morning' || phase === 'dispatch'
         ? inspectBatch(state, action.payload.batchId, action.payload.mode)

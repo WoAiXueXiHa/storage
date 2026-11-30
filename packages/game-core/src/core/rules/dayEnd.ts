@@ -6,6 +6,7 @@ import type {
   ActionResult,
   CustomerOrder,
   DaySummary,
+  FacilityUpgradeId,
   GameState,
   InventoryBatch,
   RackType,
@@ -18,7 +19,10 @@ export function settleWarehouse(
   warehouse: WarehouseState,
   day: number,
   extraDecay?: ReadonlyMap<SlotId, number>,
+  upgrades: readonly FacilityUpgradeId[] = [],
 ): WarehouseState {
+  const canopy = upgrades.includes('dock_canopy');
+  const coldFee = upgrades.includes('air_curtain') ? 6 : ECONOMY.rackDailyFee.chilled;
   let expiredUnits = 0;
   let expiredValue = 0;
   function overnight(
@@ -28,7 +32,11 @@ export function settleWarehouse(
   ): InventoryBatch | null {
     if (batch.remainingDays === null) return batch;
     const misplaced = SKUS[batch.skuId].storageClass === 'chilled' && location !== 'chilled';
-    const decay = misplaced ? ECONOMY.unrefrigeratedChilledDecay : ECONOMY.normalDailyDecay;
+    const decay = misplaced
+      ? location === 'staging' && canopy
+        ? 2
+        : ECONOMY.unrefrigeratedChilledDecay
+      : ECONOMY.normalDailyDecay;
     const remainingDays = batch.remainingDays - decay - extra;
     if (remainingDays > 0) return { ...batch, remainingDays };
     expiredUnits += batch.quantity;
@@ -37,7 +45,7 @@ export function settleWarehouse(
   }
 
   // 1. 暂存费按过夜前的批次数收取，包括当夜报废的批次。
-  const stagingFees = warehouse.staging.length * ECONOMY.stagingFeePerBatch;
+  const stagingFees = warehouse.staging.length * (canopy ? 5 : ECONOMY.stagingFeePerBatch);
   let cash = warehouse.cash - stagingFees;
   const staging = warehouse.staging.flatMap((batch) => {
     const remaining = overnight(batch, 'staging');
@@ -56,8 +64,7 @@ export function settleWarehouse(
   // 3. 运维费使用衰减前的占用快照。
   const beforeDecay = Object.values(warehouse.slots);
   const occupied = beforeDecay.filter((slot) => slot.batch);
-  const chilledFees =
-    occupied.filter((slot) => slot.rackType === 'chilled').length * ECONOMY.rackDailyFee.chilled;
+  const chilledFees = occupied.filter((slot) => slot.rackType === 'chilled').length * coldFee;
   const heavyFees =
     occupied.filter((slot) => slot.rackType === 'heavy').length * ECONOMY.rackDailyFee.heavy;
   cash -= ECONOMY.baseDailyFee + chilledFees + heavyFees;

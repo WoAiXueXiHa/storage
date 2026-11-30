@@ -26,6 +26,12 @@ export {
   CRITICAL_HUMIDITY,
   DESICCANT,
 } from './core/park/environment.js';
+export {
+  analyzeEiqSlotting,
+  FACILITY_UPGRADES,
+  slotEffectiveCapacity,
+  hasSecondTier,
+} from './core/park/slotting.js';
 export { generateParkDay } from './core/park/generator.js';
 export { getNeighborObservation } from './core/park/neighbor.js';
 export {
@@ -40,6 +46,7 @@ export {
   previewOutbound,
   compareBatchPicking,
   outboundTravelFee,
+  freeCrossDockBatches,
   ordersRevenue,
   type BatchComparison,
   type OutboundPreview,

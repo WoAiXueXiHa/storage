@@ -64,9 +64,11 @@ export function overnightEnvironment(
   slots: WarehouseState['slots'],
 ) {
   const current = park.humidity[owner];
-  const humidity =
-    park.ventilation[owner] === 'ventilate'
-      ? Math.round(current * 0.4 + OUTDOOR_HUMIDITY[park.weather] * 0.6)
+  const ventilated = Math.round(current * 0.4 + OUTDOOR_HUMIDITY[park.weather] * 0.6);
+  const humidity = park.upgrades[owner].includes('air_curtain')
+    ? Math.min(62, park.weather === 'sunny' ? ventilated : current + 1)
+    : park.ventilation[owner] === 'ventilate'
+      ? ventilated
       : Math.min(92, current + (park.weather === 'rainy' ? 5 : 2));
   const extraDecay = new Map<SlotId, number>();
   let compatibilityViolations = 0,

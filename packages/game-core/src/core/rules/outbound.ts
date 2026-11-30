@@ -8,6 +8,7 @@ import type {
   ActionFailure,
   ActionResult,
   CustomerOrder,
+  ParkWarehouseId,
   DomainEvent,
   GameState,
   InventoryBatch,
@@ -21,6 +22,17 @@ import type {
   WarehouseState,
   Pick,
 } from '../types.js';
+
+export function freeCrossDockBatches(state: GameState) {
+  const owner = state.activeWarehouseId as ParkWarehouseId;
+  return state.park?.upgrades[owner].includes('dock_canopy')
+    ? Math.max(0, 2 - state.park.activity[owner].crossDockBatches)
+    : 0;
+}
+
+function crossDockCharge(state: GameState, batches: number) {
+  return Math.max(0, batches - freeCrossDockBatches(state)) * ECONOMY.crossDockFeePerBatch;
+}
 
 export interface OutboundPreview {
   ok: true;
@@ -209,7 +221,7 @@ export function previewOutbound(
     if (skipped) fifoViolations.add(selected.skuId);
   }
   const tripPath = usedSlots.length ? calculateRoutePath(usedSlots, routing) : [{ ...DOCK }];
-  const crossDockFee = staged.size * ECONOMY.crossDockFeePerBatch;
+  const crossDockFee = crossDockCharge(state, staged.size);
   const tripSteps = calculatePathSteps(tripPath);
   const sortingFee =
     action.type === 'FULFILL_BATCH_ORDERS'
@@ -270,6 +282,7 @@ export function compareBatchPicking(
   }));
   let soloSteps = 0;
   let soloFee = 0;
+  let soloDockBatches = 0;
   for (const orderId of orderIds) {
     const order = wh.orders.find((o) => o.id === orderId)!;
     const dockQuantities = new Map<string, number>();
@@ -293,10 +306,12 @@ export function compareBatchPicking(
     });
     if (!solo.ok) return null;
     soloSteps += solo.tripSteps;
-    soloFee += solo.fee;
+    soloFee += outboundTravelFee(solo);
+    soloDockBatches += soloDock.length;
     for (const { slotId, quantity } of soloPicks)
       available.set(slotId, available.get(slotId)! - quantity);
   }
+  soloFee += crossDockCharge(state, soloDockBatches);
   return {
     soloSteps,
     soloFee,

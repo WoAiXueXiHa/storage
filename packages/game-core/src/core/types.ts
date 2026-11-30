@@ -111,6 +111,13 @@ export interface WarehouseState {
 export type DayPhase = 'morning' | 'bidding' | 'dispatch' | 'evening';
 export type NeighborPersonality = 'rational' | 'reciprocal' | 'opportunistic';
 export type ParkWarehouseId = 'player' | 'rival-b';
+export type FacilityUpgradeId =
+  | 'aisle_tier_A2'
+  | 'aisle_tier_A1'
+  | 'aisle_tier_C1'
+  | 'aisle_tier_B1'
+  | 'dock_canopy'
+  | 'air_curtain';
 export type WeatherKind = 'sunny' | 'cloudy' | 'rainy';
 export type VentilationMode = 'ventilate' | 'seal';
 export interface ParkOptions {
@@ -227,6 +234,7 @@ export interface PerformanceReport {
   totalScore: number;
 }
 export interface ParkState {
+  upgrades: Record<ParkWarehouseId, FacilityUpgradeId[]>;
   seed: number;
   phase: DayPhase;
   rushOrder: RushOrder;
@@ -295,7 +303,14 @@ export type OutboundAction =
   | Command<'FULFILL_ORDER', OrderShipment & { orderId: string }>
   | Command<'FULFILL_BATCH_ORDERS', OrderShipment & { orderIds: readonly string[] }>
   | Command<'SELL_TO_MARKET', ShelfShipment>;
+export interface RelocatePayload {
+  fromSlotId: SlotId;
+  toSlotId: SlotId;
+  quantity: number;
+}
 export type ParkAction =
+  | Command<'RELOCATE_SLOT', RelocatePayload>
+  | Command<'UPGRADE_FACILITY', { facilityId: FacilityUpgradeId }>
   | Command<'SET_VENTILATION', { mode: VentilationMode }>
   | Command<'APPLY_DESICCANT', Record<string, never>>
   | Command<'INSPECT_BATCH', { batchId: string; mode: InspectionMode }>
@@ -327,6 +342,7 @@ export interface ActionLogEntry {
 export type PutawayWarning =
   'WARN_CHILLED_MISPLACED' | 'WARN_RACK_COST_SUBOPTIMAL' | 'WARN_INCOMPATIBLE_ADJACENT';
 export type DomainEvent =
+  | ({ type: 'SLOT_RELOCATED'; steps: number; fee: number } & RelocatePayload)
   | { type: 'PURCHASE_PLACED'; purchase: PurchaseOrder }
   | { type: 'BATCH_RECEIVED'; batch: StagingBatch }
   | { type: 'PUTAWAY_COMPLETED'; slotId: SlotId; quantity: number; steps: number; fee: number }
@@ -361,6 +377,9 @@ export type ParkEvent =
       price: number;
     };
 export type ActionErrorCode =
+  | 'ERR_SAME_SLOT'
+  | 'ERR_INVALID_FACILITY'
+  | 'ERR_ALREADY_UPGRADED'
   | 'ERR_VENTILATION_OPEN'
   | 'ERR_INVALID_VENTILATION_MODE'
   | 'ERR_DUPLICATE_BATCH'
