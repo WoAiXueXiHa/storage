@@ -201,19 +201,23 @@ function parseFile(json: string): SaveFile {
   return file;
 }
 
+export function parseSaveFileV1(json: string): SaveFile {
+  return parseFile(json);
+}
+
 type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-const key = 'storage.warehouse.v1';
+export const LEGACY_V1_KEY = 'storage.warehouse.v1';
 export class LocalStorageAdapter implements StorageAdapter {
   constructor(private readonly getStorage: () => StoragePort = () => window.localStorage) {}
   async load(): Promise<SaveFile | null> {
-    const raw = this.getStorage().getItem(key);
+    const raw = this.getStorage().getItem(LEGACY_V1_KEY);
     return raw === null ? null : parseFile(raw);
   }
   async save(file: SaveFile): Promise<void> {
-    this.getStorage().setItem(key, JSON.stringify(file));
+    this.getStorage().setItem(LEGACY_V1_KEY, JSON.stringify(file));
   }
   async clear(): Promise<void> {
-    this.getStorage().removeItem(key);
+    this.getStorage().removeItem(LEGACY_V1_KEY);
   }
   exportJson(file: SaveFile): string {
     return JSON.stringify(file, null, 2);

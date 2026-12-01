@@ -9,12 +9,16 @@ import {
   type ParkState,
   type NeighborPersonality,
 } from '@storage/game-core';
+import { LEGACY_V1_KEY, parseSaveFileV1, type SaveFile } from './storageAdapter';
 
 export interface SaveFileV2 {
   formatVersion: 2;
   seed: number;
   state: GameState & { park: ParkState };
 }
+
+export type LegacyV1Snapshot =
+  { valid: true; file: SaveFile; json: string } | { valid: false; raw: string; error: string };
 const key = 'storage.park.v2';
 function invalid(path: string): never {
   throw new Error('存档结构无效（' + path + '）');
@@ -125,6 +129,11 @@ function parseFile(raw: string): SaveFileV2 {
     throw new Error('存档 JSON 语法错误');
   }
   const file = record(input, 'save');
+  if (file.formatVersion === 1) {
+    throw new Error(
+      '存档结构无效（检测到 v1 单仓旧档，双仓园区不支持直接迁移导入，请保留旧档备份后新开一局）',
+    );
+  }
   if (file.formatVersion !== 2 || !uint(file.seed) || Number(file.seed) > 0xffffffff)
     invalid('formatVersion / seed');
   const seed = file.seed as number,
@@ -171,6 +180,16 @@ function parseFile(raw: string): SaveFileV2 {
 type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export class ParkStorageAdapter {
   constructor(private readonly getStorage: () => StoragePort = () => window.localStorage) {}
+  detectLegacyV1(): LegacyV1Snapshot | null {
+    const raw = this.getStorage().getItem(LEGACY_V1_KEY);
+    if (raw === null) return null;
+    try {
+      const file = parseSaveFileV1(raw);
+      return { valid: true, file, json: JSON.stringify(file, null, 2) };
+    } catch (err) {
+      return { valid: false, raw, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
   load(): SaveFileV2 | null {
     const raw = this.getStorage().getItem(key);
     return raw === null ? null : parseFile(raw);

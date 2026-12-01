@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createInitialState,
   createParkState,
   dispatchAction,
   replayParkActions,
   type GameAction,
 } from '@storage/game-core';
 import { ParkStorageAdapter, type SaveFileV2 } from '../parkStorageAdapter';
+import { LEGACY_V1_KEY, LocalStorageAdapter, type SaveFile } from '../storageAdapter';
 
 function setup() {
   const data = new Map<string, string>();
@@ -272,5 +274,60 @@ describe('双仓园区存档边界（ParkStorageAdapter）', () => {
     });
     expect(() => denied.load()).toThrow('存储受限');
     expect(() => denied.save(setup().file)).toThrow('存储受限');
+  });
+
+  it('检测到有效 v1 旧档时不自动覆盖、完整保留旧档并支持导出', async () => {
+    const { adapter, file, data } = setup();
+    const v1State = dispatchAction(createInitialState(99), {
+      actionId: 'end-1',
+      type: 'END_DAY',
+      payload: {},
+    });
+    if (!v1State.ok) throw new Error(v1State.error.message);
+    const v1File: SaveFile = { formatVersion: 1, seed: 99, state: v1State.nextState };
+    data.set(LEGACY_V1_KEY, JSON.stringify(v1File));
+
+    expect(adapter.load()).toBeNull();
+    expect(data.has('storage.park.v2')).toBe(false);
+
+    const legacy = adapter.detectLegacyV1();
+    expect(legacy).not.toBeNull();
+    if (!legacy || !legacy.valid) throw new Error('expected valid legacy v1 save');
+    expect(legacy.file).toStrictEqual(v1File);
+
+    const v1Adapter = new LocalStorageAdapter(() => ({
+      getItem: (key) => data.get(key) ?? null,
+      setItem: (key, value) => {
+        data.set(key, value);
+      },
+      removeItem: (key) => {
+        data.delete(key);
+      },
+    }));
+    expect(await v1Adapter.importJson(legacy.json)).toStrictEqual(v1File);
+
+    adapter.save(file);
+    expect(JSON.parse(data.get(LEGACY_V1_KEY)!)).toStrictEqual(v1File);
+  });
+
+  it('检测到损坏 v1 旧档时安全返回错误与原始文本，导入 v1 JSON 返回明确提示且不覆盖 v2', () => {
+    const { adapter, file, data } = setup();
+    data.set(LEGACY_V1_KEY, '{corrupted-v1');
+    const legacy = adapter.detectLegacyV1();
+    expect(legacy).toEqual({
+      valid: false,
+      raw: '{corrupted-v1',
+      error: '存档 JSON 语法错误',
+    });
+    expect(data.get(LEGACY_V1_KEY)).toBe('{corrupted-v1');
+
+    adapter.save(file);
+    const v1Raw = JSON.stringify({
+      formatVersion: 1,
+      seed: 1,
+      state: createInitialState(1),
+    });
+    expect(() => adapter.importJson(v1Raw)).toThrow(/存档结构无效.*v1/);
+    expect(adapter.load()).toStrictEqual(file);
   });
 });

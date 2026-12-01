@@ -15,10 +15,12 @@ export function SaveControls({
   read,
   newGame,
   exportSave,
+  exportLegacySave,
 }: {
   read: (file: File) => void;
   newGame: (personality: NeighborPersonality, seed?: number) => void;
   exportSave?: () => void;
+  exportLegacySave?: () => void;
 }) {
   const [creating, setCreating] = useState(false),
     [seed, setSeed] = useState(''),
@@ -40,6 +42,11 @@ export function SaveControls({
     <>
       <div className="form-line">
         {exportSave && <button onClick={exportSave}>导出 JSON 存档</button>}
+        {exportLegacySave && (
+          <button type="button" onClick={exportLegacySave}>
+            导出 v1 旧存档 JSON
+          </button>
+        )}
         <label className="file-input">
           导入 JSON 存档
           <input

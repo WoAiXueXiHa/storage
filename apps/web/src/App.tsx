@@ -28,7 +28,11 @@ import {
   type SkuId,
   type SlotId,
 } from '@storage/game-core';
-import { ParkStorageAdapter, type SaveFileV2 } from './persistence/parkStorageAdapter';
+import {
+  ParkStorageAdapter,
+  type LegacyV1Snapshot,
+  type SaveFileV2,
+} from './persistence/parkStorageAdapter';
 import { ParkScene } from './scene/ParkScene';
 import {
   buildSlotPreviewRoute,
@@ -150,6 +154,7 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
 
 export function App() {
   const [file, setFile] = useState<SaveFileV2 | null>(null);
+  const [legacyV1, setLegacyV1] = useState<LegacyV1Snapshot | null>(null);
   const [problem, setProblem] = useState('');
   const [issue, setIssue] = useState('');
   const [session, setSession] = useState(0);
@@ -166,9 +171,11 @@ export function App() {
 
   useEffect(() => {
     try {
+      const legacy = storage.detectLegacyV1();
+      setLegacyV1(legacy);
       const saved = storage.load();
       if (saved) setFile(saved);
-      else {
+      else if (!legacy) {
         const fresh = newFile();
         persist(fresh);
         setFile(fresh);
@@ -206,6 +213,16 @@ export function App() {
     }
   }
 
+  const exportLegacySave = legacyV1
+    ? () =>
+        downloadJson(
+          legacyV1.valid
+            ? '禾仓-v1旧档-第' + legacyV1.file.state.day + '天.json'
+            : '禾仓-v1旧档-原始备份.json',
+          legacyV1.valid ? legacyV1.json : legacyV1.raw,
+        )
+    : undefined;
+
   const controls = (
     <fieldset disabled={loading} className="save-controls">
       {file && (
@@ -221,6 +238,7 @@ export function App() {
             ? () => downloadJson('禾仓-第' + file.state.day + '天.json', storage.exportJson(file))
             : undefined
         }
+        exportLegacySave={exportLegacySave}
       />
       {problem && <p role="alert">{problem}</p>}
       {loading && <p>正在读取存档…</p>}
@@ -234,6 +252,16 @@ export function App() {
         {problem ? (
           <>
             <h2>存档读取失败</h2>
+            {controls}
+          </>
+        ) : legacyV1 ? (
+          <>
+            <h2>检测到 v1 单仓旧版存档</h2>
+            <p>
+              {legacyV1.valid
+                ? `已发现本地 v1 单仓旧档（Seed ${legacyV1.file.seed} · 第 ${legacyV1.file.state.day} 天 · 已记录 ${legacyV1.file.state.version} 条命令）。当前 v2 双仓园区采用全新四时段协议，暂不支持自动迁移。系统已阻止自动新建覆盖，请先导出备份旧档后，再新开一局或导入 v2 存档。`
+                : `已发现本地 v1 旧档键（校验信息：${legacyV1.error}）。系统已阻止自动新建覆盖，请先导出原始备份后再新开一局或导入 v2 存档。`}
+            </p>
             {controls}
           </>
         ) : (
