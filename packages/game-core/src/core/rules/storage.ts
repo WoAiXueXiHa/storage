@@ -99,9 +99,16 @@ export function quickPutaway(state: GameState): ActionResult {
       if (!remaining) break;
     }
   }
-  return events.length
-    ? { ok: true, nextState, events }
-    : failure('ERR_NO_SUITABLE_SLOT', '没有可用的合规货位');
+  if (!events.length) return failure('ERR_NO_SUITABLE_SLOT', '没有可用的合规货位');
+  const leftover = activeWarehouse(nextState).staging;
+  if (leftover.length) {
+    events.push({
+      type: 'WARN_PUTAWAY_PARTIAL',
+      remainingBatches: leftover.length,
+      remainingUnits: leftover.reduce((sum, b) => sum + b.quantity, 0),
+    });
+  }
+  return { ok: true, nextState, events };
 }
 
 export function putaway(state: GameState, payload: PutawayPayload): ActionResult {

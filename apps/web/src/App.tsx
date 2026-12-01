@@ -124,12 +124,17 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
         return action.type === 'QUICK_PUTAWAY'
           ? []
           : [e.slotId + ' 已上架 ' + e.quantity + ' 件 · ' + e.steps + ' 步 · ' + money(e.fee)];
+      case 'WARN_PUTAWAY_PARTIAL':
+        return [
+          `⚠ 月台仍剩 ${e.remainingBatches} 批（共 ${e.remainingUnits} 件）无可用合规货格，过夜将计滞留费`,
+        ];
     }
   });
-  if (action.type === 'QUICK_PUTAWAY')
-    notes.unshift(
-      '快捷理货完成 · ' + r.events.filter((e) => e.type === 'PUTAWAY_COMPLETED').length + ' 格',
-    );
+  if (action.type === 'QUICK_PUTAWAY') {
+    const putCount = r.events.filter((e) => e.type === 'PUTAWAY_COMPLETED').length;
+    const partial = r.events.some((e) => e.type === 'WARN_PUTAWAY_PARTIAL');
+    notes.unshift((partial ? '快捷理货部分完成 · 已上架 ' : '快捷理货完成 · ') + putCount + ' 格');
+  }
   if (action.type === 'SLEEP_NEXT_DAY') notes.unshift('第 ' + r.nextState.day + ' 天开工');
   if (action.type === 'RENT_PUBLIC_FORKLIFT')
     notes.push('已租入 ' + action.payload.count + ' 台叉车');
@@ -442,7 +447,8 @@ function Game({
         if (remaining) setHeldQty((qty) => Math.min(qty, remaining.quantity));
       }
       update({ ...file, state: nextState });
-      setToast({ text: receipt(action, result), bad: false });
+      const hasPartialWarn = result.events.some((e) => e.type === 'WARN_PUTAWAY_PARTIAL');
+      setToast({ text: receipt(action, result), bad: hasPartialWarn });
 
       if (action.type === 'SLEEP_NEXT_DAY') {
         setOverlay(null);

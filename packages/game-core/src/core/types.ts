@@ -346,6 +346,7 @@ export type DomainEvent =
   | { type: 'PURCHASE_PLACED'; purchase: PurchaseOrder }
   | { type: 'BATCH_RECEIVED'; batch: StagingBatch }
   | { type: 'PUTAWAY_COMPLETED'; slotId: SlotId; quantity: number; steps: number; fee: number }
+  | { type: 'WARN_PUTAWAY_PARTIAL'; remainingBatches: number; remainingUnits: number }
   | { type: PutawayWarning; slotId: SlotId; skuId: SkuId }
   | { type: 'FIFO_VIOLATION'; skuId: SkuId }
   | { type: 'ORDER_FULFILLED'; orderId: string; revenue: number; tripSteps: number; fee: number }

@@ -179,7 +179,7 @@
 每日依次流转 4 个阶段（`park.phase`）：
 
 1. **`morning`（早间：收货摆架、看老单、看隔壁）**
-   - 可执行 `PUTAWAY`、`QUICK_PUTAWAY`（一键按匹配区优先近月台自动上架，逐批复走 `putaway` 同口径计费与事件）、`SELL_TO_MARKET`；
+   - 可执行 `PUTAWAY`、`QUICK_PUTAWAY`（一键按月台批次顺序及匹配区优先近月台自动上架，逐批复走 `putaway` 同口径计费与事件；月台为空返回 `ERR_STAGING_EMPTY`，完全无可用合规空位返回 `ERR_NO_SUITABLE_SLOT` 且状态不变；若部分上架后月台仍有剩余批次未装完，保留已上架结果与月台余量，并在 `events` 末尾追加 `{ type: 'WARN_PUTAWAY_PARTIAL', remainingBatches, remainingUnits }`，前端显式告警已上架格数及月台剩余批数与件数）、`SELL_TO_MARKET`；
    - 玩家走去公告板发起 `ENTER_BIDDING` 进入 `bidding`（或直接提交 `SUBMIT_RUSH_BID`）。
 2. **`bidding`（上午：急单拆项自算暗标 — 硬闸门 1）**
    - 公告板仅展示货品清单、运力格数与客户封顶价，**不提供系统参考成本**；

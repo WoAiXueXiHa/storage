@@ -5,6 +5,7 @@ import {
   calculateOrderWorkload,
   createInitialState,
   createParkState,
+  dispatchAction,
   orderRevenue,
   previewOutbound,
   replayParkActions,
@@ -242,7 +243,7 @@ describe('四阶段闸门与收货', () => {
       ),
     ).toMatchObject({ ok: true, nextState: s });
   });
-  it('快捷上架复用近月台手工动作，费用、步数、批次完全一致', () => {
+  it('快捷上架复用近月台手工动作，全部入架不报部分告警，空月台拒执行', () => {
     const s = createParkState(9);
     freezeDeep(s);
     let manual = step(s, {
@@ -253,20 +254,55 @@ describe('四阶段闸门与收货', () => {
       type: 'PUTAWAY',
       payload: { batchId: player(s).staging[1]!.batchId, slotId: 'B-1-02', quantity: 6 },
     });
-    const automatic = step(s, quick);
-    expect(player(automatic)).toEqual(player(manual));
-    expect(automatic.park!.activity.player.handledUnits).toBe(14);
-    rejected(automatic, quick, 'ERR_STAGING_EMPTY');
+    const result = dispatchAction(s, command(s, quick));
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.events.some((e) => e.type === 'WARN_PUTAWAY_PARTIAL')).toBe(false);
+    expect(player(result.nextState)).toEqual(player(manual));
+    expect(result.nextState.park!.activity.player.handledUnits).toBe(14);
+    freezeDeep(result.nextState);
+    rejected(result.nextState, quick, 'ERR_STAGING_EMPTY');
   });
-  it('重货仅用重型空格，整批跨格时保留月台余量', () => {
+  it('重货仅用重型空格，部分上架保留余量并发出 WARN_PUTAWAY_PARTIAL，全满后原子拒绝', () => {
     const s = yard(),
       w = player(s),
       oil = w.slots['C-1-01'].batch!;
     w.staging = [{ ...oil, batchId: 'large', quantity: 57 }];
-    const next = step(s, quick);
-    expect(player(next).staging).toEqual([{ ...oil, batchId: 'large', quantity: 7 }]);
-    expect(player(next).dailyActivity.putawayFees).toBe((8 + 9 + 9 + 10 + 10) * 4);
-    rejected(next, quick, 'ERR_NO_SUITABLE_SLOT');
+    freezeDeep(s);
+    const result = dispatchAction(s, command(s, quick));
+    if (!result.ok) throw new Error(result.error.message);
+    expect(player(result.nextState).staging).toEqual([{ ...oil, batchId: 'large', quantity: 7 }]);
+    expect(player(result.nextState).dailyActivity.putawayFees).toBe((8 + 9 + 9 + 10 + 10) * 4);
+    expect(player(result.nextState).cash).toBe(2000 - (8 + 9 + 9 + 10 + 10) * 4);
+    expect(result.events.filter((e) => e.type === 'PUTAWAY_COMPLETED')).toHaveLength(5);
+    expect(result.events.at(-1)).toEqual({
+      type: 'WARN_PUTAWAY_PARTIAL',
+      remainingBatches: 1,
+      remainingUnits: 7,
+    });
+    freezeDeep(result.nextState);
+    rejected(result.nextState, quick, 'ERR_NO_SUITABLE_SLOT');
+  });
+  it('混批部分上架时精确汇总剩余批数与总件数', () => {
+    const s = yard(),
+      w = player(s),
+      snack = w.staging[0]!,
+      oil = w.slots['C-1-01'].batch!;
+    w.staging = [
+      snack,
+      { ...oil, batchId: 'oil-a', quantity: 53 },
+      { ...oil, batchId: 'oil-b', quantity: 4 },
+    ];
+    const result = dispatchAction(s, command(s, quick));
+    if (!result.ok) throw new Error(result.error.message);
+    expect(player(result.nextState).staging).toEqual([
+      { ...oil, batchId: 'oil-a', quantity: 3 },
+      { ...oil, batchId: 'oil-b', quantity: 4 },
+    ]);
+    expect(result.events.at(-1)).toEqual({
+      type: 'WARN_PUTAWAY_PARTIAL',
+      remainingBatches: 2,
+      remainingUnits: 7,
+    });
   });
 });
 describe('公告板暗标', () => {
