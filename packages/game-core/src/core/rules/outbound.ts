@@ -142,9 +142,6 @@ export function previewOutbound(
   if (!resolved.ok) return resolved;
   const { orders } = resolved;
   const picks = action.payload.picks;
-  const routing = action.payload.routing === undefined ? 'return' : action.payload.routing;
-  if (routing !== 'return' && routing !== 's-shape')
-    return failure('ERR_INVALID_ROUTING', '未知拣货路线');
   const stagingPicks = action.type === 'SELL_TO_MARKET' ? undefined : action.payload.stagingPicks;
   if (!picks.length && !stagingPicks?.length)
     return failure('ERR_EMPTY_PICKS', '请选择货位或月台批次');
@@ -206,6 +203,9 @@ export function previewOutbound(
           return sum + quantity * line.unitPrice;
         }, 0);
   }
+  const routing = action.payload.routing === undefined ? 'return' : action.payload.routing;
+  if (routing !== 'return' && routing !== 's-shape')
+    return failure('ERR_INVALID_ROUTING', '未知拣货路线');
 
   // 模拟整张拣货单扣完后的余量，清单内货位的先后顺序不影响审计。
   const fifoViolations = new Set<SkuId>();

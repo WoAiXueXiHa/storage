@@ -153,6 +153,193 @@ describe('月台直发', () => {
       'ERR_INVALID_ROUTING',
     );
   });
+  it('非法 routing 优先级低于订单、空清单、在架/月台清单与订单配比校验，仅在其余合法时返回 ERR_INVALID_ROUTING', () => {
+    const s = createInitialState(1);
+    const wh = player(s);
+    const snackBatch = wh.staging[0]!;
+    wh.orders = [
+      order('open-snack', 'snack', 2),
+      { ...order('done-drink', 'drink', 1), status: 'fulfilled' },
+    ];
+    freezeDeep(s);
+    const badRouting = 'invalid' as never;
+    const shelfPick = { slotId: 'A-2-01', quantity: 1 } as const;
+    const dockPick = { batchId: snackBatch.batchId, quantity: 2 } as const;
+
+    for (const [action, code] of [
+      [
+        {
+          type: 'FULFILL_BATCH_ORDERS',
+          payload: { orderIds: ['open-snack'], picks: [shelfPick], routing: badRouting },
+        },
+        'ERR_INVALID_BATCH',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: { orderId: 'missing', picks: [shelfPick], routing: badRouting },
+        },
+        'ERR_ORDER_NOT_FOUND',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: { orderId: 'done-drink', picks: [shelfPick], routing: badRouting },
+        },
+        'ERR_ORDER_NOT_OPEN',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: { orderId: 'open-snack', picks: [], routing: badRouting },
+        },
+        'ERR_EMPTY_PICKS',
+      ],
+      [
+        {
+          type: 'SELL_TO_MARKET',
+          payload: { picks: [shelfPick, shelfPick], routing: badRouting },
+        },
+        'ERR_DUPLICATE_SLOT',
+      ],
+      [
+        {
+          type: 'SELL_TO_MARKET',
+          payload: { picks: [{ slotId: 'A-2-01', quantity: 0 }], routing: badRouting },
+        },
+        'ERR_INVALID_QUANTITY',
+      ],
+      [
+        {
+          type: 'SELL_TO_MARKET',
+          payload: { picks: [{ slotId: 'unknown' as SlotId, quantity: 1 }], routing: badRouting },
+        },
+        'ERR_SLOT_NOT_FOUND',
+      ],
+      [
+        {
+          type: 'SELL_TO_MARKET',
+          payload: { picks: [{ slotId: 'A-2-01', quantity: 99 }], routing: badRouting },
+        },
+        'ERR_INSUFFICIENT_STOCK',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: {
+            orderId: 'open-snack',
+            picks: [],
+            stagingPicks: [dockPick, dockPick],
+            routing: badRouting,
+          },
+        },
+        'ERR_DUPLICATE_BATCH',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: {
+            orderId: 'open-snack',
+            picks: [],
+            stagingPicks: [{ batchId: snackBatch.batchId, quantity: -1 }],
+            routing: badRouting,
+          },
+        },
+        'ERR_INVALID_QUANTITY',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: {
+            orderId: 'open-snack',
+            picks: [],
+            stagingPicks: [{ batchId: 'missing-batch', quantity: 1 }],
+            routing: badRouting,
+          },
+        },
+        'ERR_BATCH_NOT_FOUND',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: {
+            orderId: 'open-snack',
+            picks: [],
+            stagingPicks: [{ batchId: snackBatch.batchId, quantity: 99 }],
+            routing: badRouting,
+          },
+        },
+        'ERR_INSUFFICIENT_STOCK',
+      ],
+      [
+        {
+          type: 'FULFILL_ORDER',
+          payload: {
+            orderId: 'open-snack',
+            picks: [],
+            stagingPicks: [{ batchId: snackBatch.batchId, quantity: 1 }],
+            routing: badRouting,
+          },
+        },
+        'ERR_ORDER_MISMATCH',
+      ],
+    ] as const) {
+      rejected(s, action, code);
+    }
+
+    expect(
+      previewOutbound(
+        s,
+        {
+          actionId: 'draft-over',
+          type: 'FULFILL_ORDER',
+          payload: {
+            orderId: 'open-snack',
+            picks: [],
+            stagingPicks: [{ batchId: snackBatch.batchId, quantity: 3 }],
+            routing: badRouting,
+          },
+        },
+        'draft',
+      ),
+    ).toMatchObject({ ok: false, error: { code: 'ERR_ORDER_MISMATCH' } });
+
+    expect(
+      previewOutbound(
+        s,
+        {
+          actionId: 'draft-partial',
+          type: 'FULFILL_ORDER',
+          payload: {
+            orderId: 'open-snack',
+            picks: [],
+            stagingPicks: [{ batchId: snackBatch.batchId, quantity: 1 }],
+            routing: badRouting,
+          },
+        },
+        'draft',
+      ),
+    ).toMatchObject({ ok: false, error: { code: 'ERR_INVALID_ROUTING' } });
+
+    rejected(
+      s,
+      {
+        type: 'FULFILL_ORDER',
+        payload: {
+          orderId: 'open-snack',
+          picks: [],
+          stagingPicks: [dockPick],
+          routing: badRouting,
+        },
+      },
+      'ERR_INVALID_ROUTING',
+    );
+    rejected(
+      s,
+      { type: 'SELL_TO_MARKET', payload: { picks: [shelfPick], routing: badRouting } },
+      'ERR_INVALID_ROUTING',
+    );
+  });
 });
 
 describe('订单与自由市场出库', () => {

@@ -117,7 +117,7 @@
    - 按单指定一张开放订单。波次指定 2～3 张互不重复的开放订单，可混选老单和中标急单。数量越界或单号重复返回 `ERR_INVALID_BATCH`，再按单号顺序检查订单是否存在、是否开放。
    - 玩家手动指定 `picks: Array<{ slotId, quantity }>`，按 SKU 合并需求后必须精确配齐，在架库存须充足。草稿可少拣，营收按所选订单及其品项行顺序逐行分摊。配齐后发放全部所选订单货款，一次扣货并完成这些订单。
    - 波次分拣费 `sortingFee = 6 * (orderIds.length - 1)`，纯货架作业的总拣选费为 `fee = tripSteps * maxRate + sortingFee`。按单与自由市场的分拣费为 0，严格预览可读取该字段，并保留原有的可枚举字段。近门小单节省的步数可能抵不过分拣费，重轻混拣则全程按最高费率收费。
-   - **月台越库直发**：按单与波次均可附带 `stagingPicks: Array<{ batchId, quantity }>`，与在架清单合并核对需求。每个来源限选一次，件数为正整数且不超过余量，扣完移除、部分发运保留原批号。两份清单同时为空返回 `ERR_EMPTY_PICKS`；重复月台批号、非法件数、未知批号、超库存、非法路线分别返回 `ERR_DUPLICATE_BATCH`、`ERR_INVALID_QUANTITY`、`ERR_BATCH_NOT_FOUND`、`ERR_INSUFFICIENT_STOCK`、`ERR_INVALID_ROUTING`。
+   - **月台越库直发**：按单与波次均可附带 `stagingPicks: Array<{ batchId, quantity }>`，与在架清单合并核对需求。每个来源限选一次，件数为正整数且不超过余量，扣完移除、部分发运保留原批号。出库统一按以下优先级校验：订单集合与状态（`ERR_INVALID_BATCH` / `ERR_ORDER_NOT_FOUND` / `ERR_ORDER_NOT_OPEN`）→ 清单非空（`ERR_EMPTY_PICKS`）→ 在架清单（`ERR_DUPLICATE_SLOT` / `ERR_INVALID_QUANTITY` / `ERR_SLOT_NOT_FOUND` / `ERR_INSUFFICIENT_STOCK`）→ 月台越库清单（`ERR_DUPLICATE_BATCH` / `ERR_INVALID_QUANTITY` / `ERR_BATCH_NOT_FOUND` / `ERR_INSUFFICIENT_STOCK`）→ 订单品项需求核对（`ERR_ORDER_MISMATCH`）→ 拣货路线策略（`ERR_INVALID_ROUTING`）。自由市场仅接受在架清单和可选路线。
    - 越库分拨费为 `stagingPicks.length * ECONOMY.crossDockFeePerBatch`，每批 3 元。总费用为货架路线步数 × 在架商品最高步费 + 播种分拣费 + 越库分拨费。纯越库路径只有月台原点，步数和搬运费均为零，订单照常占运力格。月台所选批次同样与出库后在架余货比较优先级。自由市场仅接受在架清单和可选路线。
    - **FIFO 审计**：同一 SKU 优先取剩余保质期最短的批次（FEFO）。剩余保质期相等或均为 `null` 时，优先取入库日更早的批次（FIFO）。若拣货后仍有优先级更高的在架余货，则为该 SKU 记录一次 `FIFO_VIOLATION` 事件计入当日统计，出库照常结算。
 4. **出库通道 B — 市场自由出售（`SELL_TO_MARKET`）**：
