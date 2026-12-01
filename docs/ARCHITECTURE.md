@@ -192,7 +192,7 @@
    - 准备发车收班时触发 `SETTLE_EVENING`（**硬闸门 2**）。
 4. **`evening`（晚上：傍晚发车结账弹流水 → 晚间提前订货 → 打烊进次日）**
    - `SETTLE_EVENING` 执行当日最终营业结算（A/B 双仓当日到期未发订单违约、双方叉车作业/闲置费、房租与货架运维费、月台滞留费、保质期衰减报废，生成完整 `ParkDayLedger` 与 `DaySummary`，B 仓执行当日履约与自动运营），进入 `evening` 晚间订货窗口；
-   - `evening` 阶段可按明日行情执行 `BUY_STANDARD`（1~7 天提前期采购，扣减结账后可用现金并记入次日/晚间备货记录），完成后提交 `SLEEP_NEXT_DAY` 进入 `day + 1` 早间（早班到货入 `staging`，生成新行情、周内订单与急单，重置每日叉车与谈判计数）。
+   - `evening` 阶段可按明日行情执行 `BUY_STANDARD`（1~7 天提前期采购，扣减结账后可用现金并记入次日/晚间备货记录），完成后提交 `SLEEP_NEXT_DAY` 进入 `day + 1` 早间（早班到货入 `staging`，生成新行情、周内订单与急单，重置每日叉车与谈判计数）。`SLEEP_NEXT_DAY` 须在 `evening` 阶段且 A/B 双仓均已完成当日 `SETTLE_EVENING` 结账（当日 `DaySummary` 与 `ParkDayLedger` 已生成）时方可执行；若阶段不符或尚未完成当日结账，统一返回 `ERR_WRONG_PHASE` 且状态保持不变。
 
 #### 园区运单风险、入库质检与索赔（M7）
 

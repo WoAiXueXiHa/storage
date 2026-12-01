@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   availableCapacitySlots,
   calculateFleetFees,
+  calculateNetWorth,
   calculateOrderWorkload,
   createInitialState,
   createParkState,
@@ -303,6 +304,50 @@ describe('四阶段闸门与收货', () => {
       remainingBatches: 2,
       remainingUnits: 7,
     });
+  });
+  it('未完成当日傍晚结账时调用 SLEEP_NEXT_DAY 返回 ERR_WRONG_PHASE 而不抛 TypeError', () => {
+    const day1Unsettled = createParkState(3);
+    day1Unsettled.park.phase = 'evening';
+    freezeDeep(day1Unsettled);
+    rejected(day1Unsettled, sleep, 'ERR_WRONG_PHASE');
+
+    const day2Unsettled = step(step(step(createParkState(3), pass), settle), sleep);
+    expect(day2Unsettled.day).toBe(2);
+    day2Unsettled.park!.phase = 'evening';
+    freezeDeep(day2Unsettled);
+    rejected(day2Unsettled, sleep, 'ERR_WRONG_PHASE');
+
+    const oneSideMissing = step(step(createParkState(3), pass), settle);
+    oneSideMissing.park!.ledgers['rival-b'] = [];
+    freezeDeep(oneSideMissing);
+    rejected(oneSideMissing, sleep, 'ERR_WRONG_PHASE');
+
+    const missingWarehouse = step(step(createParkState(3), pass), settle);
+    delete missingWarehouse.warehouses['rival-b'];
+    freezeDeep(missingWarehouse);
+    rejected(missingWarehouse, sleep, 'ERR_WRONG_PHASE');
+  });
+  it('正常结账并晚间订货后打烊，次晨结转双仓期初净资产并到货入月台', () => {
+    const settled = step(step(createParkState(3), pass), settle);
+    const quote = settled.market.drink.purchasePrice;
+    const evening = step(settled, {
+      type: 'BUY_STANDARD',
+      payload: { skuId: 'drink', quantity: 5 },
+    });
+    const playerClosingNw = evening.park!.ledgers.player.at(-1)!.netWorth;
+    expect(playerClosingNw).toBe(calculateNetWorth(player(evening)));
+    expect(playerClosingNw).toBe(
+      player(evening).cash +
+        Math.round((10 * 10 + 4 * 60) * 0.85 + 6 * 18 * 0.3 + 5 * quote * 0.95),
+    );
+    const morning = step(evening, sleep);
+    expect(morning.day).toBe(2);
+    expect(morning.park!.phase).toBe('morning');
+    expect(morning.park!.openingNetWorth).toEqual({
+      player: playerClosingNw,
+      'rival-b': morning.park!.ledgers['rival-b'].at(-1)!.netWorth,
+    });
+    expect(player(morning).staging.some((b) => b.skuId === 'drink' && b.quantity === 5)).toBe(true);
   });
 });
 describe('公告板暗标', () => {

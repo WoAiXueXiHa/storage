@@ -277,6 +277,16 @@ function closePurchases(state: GameState, id: ParkWarehouseId): GameState {
   };
 }
 function sleep(state: GameState): ActionResult {
+  for (const id of owners) {
+    const w = state.warehouses[id];
+    if (
+      !w ||
+      w.summaries.at(-1)?.day !== state.day ||
+      state.park!.ledgers[id].at(-1)?.day !== state.day
+    ) {
+      return failure('ERR_WRONG_PHASE', '当日尚未完成傍晚结账，不能直接打烊进入次日');
+    }
+  }
   const next = closePurchases(restockNeighbor(state), 'rival-b'),
     park = next.park!,
     day = state.day + 1;
