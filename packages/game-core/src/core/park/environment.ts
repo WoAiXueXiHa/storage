@@ -70,6 +70,7 @@ export function overnightEnvironment(
     : park.ventilation[owner] === 'ventilate'
       ? ventilated
       : Math.min(92, current + (park.weather === 'rainy' ? 5 : 2));
+  const dampSlots: SlotId[] = [];
   const extraDecay = new Map<SlotId, number>();
   let compatibilityViolations = 0,
     humidityViolations = 0,
@@ -84,11 +85,21 @@ export function overnightEnvironment(
       slot.rackType !== 'chilled' &&
       (sku === 'snack' || sku === 'appliance');
     if (conflict) compatibilityViolations++;
-    if (damp) humidityViolations++;
+    if (damp) {
+      humidityViolations++;
+      dampSlots.push(slot.id);
+    }
     if (sku === 'appliance') maintenanceFees += Number(conflict) * 8 + Number(damp) * 10;
     else extraDecay.set(slot.id, Number(conflict) + Number(damp));
   }
-  return { humidity, extraDecay, compatibilityViolations, humidityViolations, maintenanceFees };
+  return {
+    humidity,
+    dampSlots,
+    extraDecay,
+    compatibilityViolations,
+    humidityViolations,
+    maintenanceFees,
+  };
 }
 
 export function suggestedVentilation(park: ParkState, owner: ParkWarehouseId): VentilationMode {

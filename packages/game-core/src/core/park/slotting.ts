@@ -127,10 +127,11 @@ export function relocateSlot(
     (batch.skuId !== target.skuId ||
       batch.remainingDays !== target.remainingDays ||
       batch.unitCost !== target.unitCost ||
+      (batch.humidityLossPercent ?? 0) !== (target.humidityLossPercent ?? 0) ||
       lotQuality[batch.batchId]?.hiddenDefects ||
       lotQuality[target.batchId]?.hiddenDefects)
   )
-    return failure('ERR_SLOT_OCCUPIED', '只能合并商品、剩余寿命、进价相同且无次品的批次');
+    return failure('ERR_SLOT_OCCUPIED', '只能合并商品、剩余寿命、进价、受潮折损相同且无次品的批次');
   const total = quantity + (target?.quantity ?? 0);
   if (total > slotEffectiveCapacity(state, owner, toSlotId, batch.skuId))
     return failure('ERR_SLOT_CAPACITY_EXCEEDED', '超出目标货格容量');

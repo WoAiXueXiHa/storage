@@ -41,6 +41,43 @@ function setup() {
 }
 
 describe('双仓园区存档边界（ParkStorageAdapter）', () => {
+  it('用旧规则核验历史，续玩启用保管费，混合历史再次导入一致', () => {
+    const { adapter, file } = setup();
+    const actions = file.state.actionLog.map((entry) => entry.action);
+    const replay = replayParkActions(
+      file.seed,
+      {
+        personality: 'reciprocal',
+        legacyEconomyThroughSeq: actions.length,
+      },
+      actions,
+    );
+    if (!replay.ok) throw Error(replay.error.message);
+    const { legacyEconomyThroughSeq: _, ...oldPark } = replay.nextState.park!;
+    expect(oldPark.ledgers.player[0]).not.toHaveProperty('storageFees');
+    const raw = JSON.stringify({ ...file, state: { ...replay.nextState, park: oldPark } });
+    const migrated = adapter.importJson(raw);
+    expect(migrated.state).toStrictEqual(replay.nextState);
+    expect(migrated.state.park.legacyEconomyThroughSeq).toBe(actions.length);
+    let state = migrated.state;
+    const continuation: GameAction[] = [
+      { actionId: 'new-pass', type: 'SUBMIT_RUSH_BID', payload: { pass: true } },
+      { actionId: 'new-close', type: 'SETTLE_EVENING', payload: {} },
+    ];
+    for (const action of continuation) {
+      const result = dispatchAction(state, action);
+      if (!result.ok) throw Error(result.error.message);
+      state = result.nextState as SaveFileV2['state'];
+    }
+    expect(state.park.ledgers.player[0]).toStrictEqual(oldPark.ledgers.player[0]);
+    expect(state.park.ledgers.player[1]!.storageFees).toBeGreaterThan(0);
+    expect(adapter.importJson(adapter.exportJson({ ...migrated, state })).state).toStrictEqual(
+      state,
+    );
+    const forged = JSON.parse(raw);
+    forged.state.warehouses.player.cash++;
+    expect(() => adapter.importJson(JSON.stringify(forged))).toThrow('warehouses.player.cash');
+  });
   it('两次切换门窗、投放生石灰与冲突过夜后，次晨快照逐字段重放', () => {
     const { adapter } = setup();
     const seed = 59;

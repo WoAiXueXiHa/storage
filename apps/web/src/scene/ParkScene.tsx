@@ -40,6 +40,8 @@ import {
   findPathToNearest,
   getDynamicVehicleObstacles,
   moveAlongRoute,
+  walkingStep,
+  WALK_SPEED,
   moveWithSliding,
   distance,
   SLOT_WORLD_MAP,
@@ -87,7 +89,6 @@ const buildings: Record<Station, [number, number, number, number]> = {
 // dispatcher-walk-aligned.png：Col 1 是双脚并拢自然站立帧，WALK_CYCLE 为流畅 6 帧步态
 const IDLE_FRAME = 1;
 const WALK_CYCLE = [1, 2, 3, 4, 5, 0] as const;
-const WALK_SPEED = 195;
 
 interface DustPuff {
   id: number;
@@ -191,6 +192,7 @@ export function ParkScene({
       ) as Record<SlotId, ReturnType<typeof getProjectedSlot>>,
     [wh.slots, sim, sim.inventoryVersion],
   );
+  const nearbyBatch = nearSlotId && projectedSlots[nearSlotId].displayBatch;
   const projectedStaging = useMemo(
     () => getProjectedStaging(wh.staging, sim),
     [wh.staging, sim, sim.inventoryVersion],
@@ -404,12 +406,12 @@ export function ParkScene({
     let wasMoving = false;
 
     function tick(time: number) {
-      const dt = last ? Math.min((time - last) / 1000, 0.04) : 0;
+      const dt = last ? (time - last) / 1000 : 0;
       last = time;
 
       const p = position.current;
       if (sim.orders.length || sim.vehicles.some((v) => v.status !== 'IDLE') || sim.visitor) {
-        stepFleetSimulation(sim, dt, p);
+        stepFleetSimulation(sim, Math.min(dt, 0.04), p);
         fleetObstacles.current = getFleetPlayerObstacles(sim);
         latestRef.current.obstacles = fleetObstacles.current;
         setVehicles(fleetRenderSnapshot(sim));
@@ -454,31 +456,34 @@ export function ParkScene({
           dx += vectors[key]!.x;
           dy += vectors[key]!.y;
         }
+        const obstacles = latestRef.current.obstacles;
         if (target) {
-          dx = target.x - p.x;
-          dy = target.y - p.y;
+          let remaining = dt;
+          while (route.current.length) {
+            const waypoint = route.current[0]!;
+            const step = walkingStep(waypoint.x - next.x, waypoint.y - next.y, remaining, true);
+            const previous = next;
+            next = moveAlongRoute(previous, step.x, step.y, obstacles);
+            if (distance(next, waypoint) >= 0.000001) {
+              if ((step.x || step.y) && distance(previous, next) === 0) stop();
+              break;
+            }
+            const travel = Math.hypot(step.x, step.y);
+            remaining = Math.max(0, remaining - travel / WALK_SPEED);
+            route.current.shift();
+          }
+        } else {
+          const step = walkingStep(dx, dy, dt, false);
+          if (step.x || step.y) next = moveWithSliding(p, step.x, step.y, obstacles);
         }
-
-        const mag = Math.hypot(dx, dy);
-        const travel = dt * WALK_SPEED;
-
-        if (mag > 0) {
-          const step = Math.min(travel, mag);
-          const sx = (dx / mag) * step,
-            sy = (dy / mag) * step;
-          const move = target ? moveAlongRoute : moveWithSliding;
-          next = move(p, sx, sy, latestRef.current.obstacles);
-          moveDx = next.x - p.x;
-          moveDy = next.y - p.y;
-          if (target && distance(next, target) < 0.01) route.current.shift();
-          else if (target && step > 0 && moveDx === 0 && moveDy === 0) stop();
-        } else if (target) route.current.shift();
+        moveDx = next.x - p.x;
+        moveDy = next.y - p.y;
       }
 
       const moved = distance(p, next);
       let currentFrame = IDLE_FRAME;
 
-      if (moved > 0.01) {
+      if (moved > 0) {
         position.current = next;
         anim += moved;
         const stepIdx = Math.floor(anim / 18) % WALK_CYCLE.length;
@@ -508,7 +513,7 @@ export function ParkScene({
         currentFrame = IDLE_FRAME;
       }
 
-      wasMoving = moved > 0.01;
+      wasMoving = moved > 0;
 
       if (!route.current.length && destination.current) {
         const station = destination.current;
@@ -749,10 +754,11 @@ export function ParkScene({
             <button type="button" onClick={() => onPutawaySlot(nearSlotId)}>
               <kbd>E</kbd> 放入 {nearSlotId}
             </button>
-          ) : nearSlotId && projectedSlots[nearSlotId].displayBatch ? (
+          ) : nearSlotId && nearbyBatch ? (
             <button type="button" onClick={() => onPickSlot(nearSlotId)}>
-              <kbd>E</kbd> 拣选 {nearSlotId} ·{' '}
-              {SKUS[projectedSlots[nearSlotId].displayBatch!.skuId].name}
+              <kbd>E</kbd> 拣选 {nearSlotId} · {SKUS[nearbyBatch.skuId].name}
+              {!!nearbyBatch.humidityLossPercent &&
+                ` · 受潮折损 ${nearbyBatch.humidityLossPercent}%`}
             </button>
           ) : (
             near && (

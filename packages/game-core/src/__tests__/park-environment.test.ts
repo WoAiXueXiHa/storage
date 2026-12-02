@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   areSlotsAdjacent,
+  calculateNetWorth,
+  previewOutbound,
   createInitialState,
   createParkState,
   dispatchAction,
@@ -91,8 +93,9 @@ describe('同巷道互容隔离', () => {
     expect(w.slots['C-1-03'].batch!.remainingDays).toBe(12);
     expect(w.slots['C-1-01'].batch!.remainingDays).toBe(27);
     expect(w.slots['B-1-02'].batch!.remainingDays).toBe(13);
-    expect(w.cash).toBe(2000 - 60 - 30 - 2 * 8 - 4 * 4 - 8);
+    expect(w.cash).toBe(2000 - 60 - 30 - 2 * 8 - 4 * 4 - 8 - 7);
     expect(next.park!.ledgers.player[0]).toMatchObject({
+      storageFees: 7,
       compatibilityViolations: 3,
       humidityViolations: 0,
       maintenanceFees: 8,
@@ -166,7 +169,9 @@ describe('园区天气、湿度与养护', () => {
     expect(next.park!.humidity.player).toBe(humidity);
     expect(player(next).slots['A-1-01'].batch!.remainingDays).toBe(high ? 12 : 13);
     expect(player(next).slots['B-1-03'].batch!.remainingDays).toBe(13);
-    expect(player(next).cash).toBe(2000 - 60 - 30 - 2 * 8 - 2 * 4 - (high ? 10 : 0));
+    expect(player(next).slots['B-1-03'].batch!.humidityLossPercent).toBeUndefined();
+    expect(player(next).slots['A-1-01'].batch!.humidityLossPercent).toBe(high ? 5 : undefined);
+    expect(player(next).cash).toBe(2000 - 60 - 30 - 2 * 8 - 2 * 4 - (high ? 10 : 0) - 6);
     expect(next.park!.activity.player).toMatchObject({
       humidityViolations: high ? 2 : 0,
       maintenanceFees: high ? 10 : 0,
@@ -240,5 +245,99 @@ describe('园区天气、湿度与养护', () => {
       rejected(state, windows('ventilate'), 'ERR_WRONG_PHASE');
       rejected(state, desiccate, 'ERR_WRONG_PHASE');
     }
+  });
+});
+
+describe('仓储保管费与批次折损', () => {
+  it.each([
+    [1, 3],
+    [2, 6],
+  ])('同批占 %i 格三晚收费 %i 元，两仓独立计费', (slots, total) => {
+    let state: GameState = yard();
+    for (const warehouse of Object.values(state.warehouses))
+      for (const slot of Object.values(warehouse.slots)) slot.batch = null;
+    stock(state, 'A-1-01', 'snack');
+    if (slots === 2) {
+      stock(state, 'A-1-02', 'snack');
+      player(state).slots['A-1-02'].batch!.quantity = 1;
+      player(state).slots['A-1-01'].batch!.quantity = 1;
+    }
+    for (let night = 0; night < 3; night++) {
+      state = step(state, pass);
+      for (const warehouse of Object.values(state.warehouses)) {
+        warehouse.orders = [];
+        warehouse.staging = [];
+      }
+      const legacy = {
+        ...state,
+        park: { ...state.park!, legacyEconomyThroughSeq: state.version + 1 },
+      };
+      const closed = step(state, settle);
+      expect(player(closed).cash).toBe(player(step(legacy, settle)).cash - slots);
+      expect(closed.park!.ledgers['rival-b'].at(-1)!.storageFees).toBe(0);
+      state = night === 2 ? closed : step(closed, sleep);
+    }
+    expect(state.park!.ledgers.player.reduce((sum, d) => sum + d.storageFees!, 0)).toBe(total);
+  });
+
+  it('干燥夜保留折损，连续受潮达到上限，自提成交与预览一致', () => {
+    let state: GameState = yard();
+    stock(state, 'C-1-04', 'appliance');
+    const original = player(state).slots['C-1-04'].batch!;
+    original.quantity = 1;
+    original.unitCost = 94; // 94 × 85% = 79.9，按元记账为 80。
+    const factor = [5, 10, 10, 15, 15];
+    for (const [night, expected] of factor.entries()) {
+      state.park!.weather = night === 2 ? 'sunny' : 'rainy';
+      state.park!.humidity.player = night === 2 ? 73 : 71;
+      state = step(step(state, pass), settle);
+      expect(player(state).slots['C-1-04'].batch!.humidityLossPercent).toBe(expected);
+      if (night === 1) {
+        const warehouse = player(state);
+        const batch = warehouse.slots['C-1-04'].batch!;
+        const slots = { ...warehouse.slots, 'C-1-04': { ...warehouse.slots['C-1-04'], batch } };
+        for (const slot of Object.values(slots)) {
+          if (slot.id !== 'C-1-04') slots[slot.id] = { ...slot, batch: null };
+        }
+        expect(calculateNetWorth({ ...warehouse, cash: 0, slots, inTransit: [] })).toBe(72);
+        const trading = step(step(state, sleep), pass);
+        trading.market.appliance = { ...trading.market.appliance, marketPrice: 100 };
+        const sale = command(trading, {
+          type: 'SELL_TO_MARKET',
+          payload: { picks: [{ slotId: 'C-1-04', quantity: 1 }] },
+        });
+        if (sale.type !== 'SELL_TO_MARKET') throw Error('预期市集自提');
+        const preview = previewOutbound(trading, sale);
+        expect(preview).toMatchObject({ ok: true, revenue: 90 });
+        const result = dispatchAction(trading, sale);
+        if (!result.ok || !preview.ok) throw Error('应允许市集自提');
+        expect(result.events).toContainEqual(
+          expect.objectContaining({ type: 'MARKET_SALE', revenue: 90 }),
+        );
+        expect(player(result.nextState).cash).toBe(player(trading).cash + 90 - preview.fee);
+      }
+      if (night < factor.length - 1) state = step(state, sleep);
+    }
+  });
+
+  it('部分移库保留两边折损，拒绝混合不同折损的货位', () => {
+    const state = yard();
+    stock(state, 'A-1-01', 'snack');
+    player(state).slots['A-1-01'].batch!.humidityLossPercent = 10;
+    const next = step(state, {
+      type: 'RELOCATE_SLOT',
+      payload: { fromSlotId: 'A-1-01', toSlotId: 'A-1-02', quantity: 1 },
+    });
+    expect(player(next).slots['A-1-01'].batch!.humidityLossPercent).toBe(10);
+    expect(player(next).slots['A-1-02'].batch!.humidityLossPercent).toBe(10);
+    stock(next, 'A-1-03', 'snack');
+    rejected(
+      next,
+      {
+        type: 'RELOCATE_SLOT',
+        payload: { fromSlotId: 'A-1-02', toSlotId: 'A-1-03', quantity: 1 },
+      },
+      'ERR_SLOT_OCCUPIED',
+    );
   });
 });

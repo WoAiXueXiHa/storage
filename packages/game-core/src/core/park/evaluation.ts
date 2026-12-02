@@ -1,7 +1,7 @@
 import { PARK_ECONOMY as E } from '../../config/park.js';
 import { SKUS } from '../../config/skus.js';
 import { applyCommand, createParkState, dispatchAction } from '../engine.js';
-import { orderRevenue } from '../market.js';
+import { orderRevenue, remainingValueFactor } from '../market.js';
 import { fifoPicksForItems } from '../rules/outbound.js';
 import { planReplenishment, planOrderDispatch } from './neighbor.js';
 import type {
@@ -34,7 +34,8 @@ export function calculateNetWorth(warehouse: WarehouseState) {
       residual +=
         batch.quantity *
         batch.unitCost *
-        (batch.remainingDays === 1 ? E.netWorthExpiringFactor : E.netWorthHealthyFactor);
+        (batch.remainingDays === 1 ? E.netWorthExpiringFactor : E.netWorthHealthyFactor) *
+        remainingValueFactor(batch);
   }
   for (const po of warehouse.inTransit)
     residual += po.quantity * po.unitCost * E.netWorthTransitFactor;
@@ -42,7 +43,13 @@ export function calculateNetWorth(warehouse: WarehouseState) {
 }
 type Apply = (state: GameState, action: GameAction) => ActionResult;
 type Input<T = GameAction> = T extends GameAction ? Omit<T, 'actionId'> : never;
-function simulateBaseline(seed: number, options: ParkOptions, days: number, apply: Apply) {
+function simulateBaseline(
+  seed: number,
+  options: ParkOptions,
+  days: number,
+  apply: Apply,
+  legacyDays = 0,
+) {
   let state: GameState = createParkState(seed, options);
   function act(input: Input) {
     const result = apply(state, { ...input, actionId: `baseline-${state.version + 1}` });
@@ -81,6 +88,12 @@ function simulateBaseline(seed: number, options: ParkOptions, days: number, appl
     for (const order of orders) {
       for (const action of planOrderDispatch(state, order)) act(action);
     }
+    if (i < legacyDays) {
+      state = {
+        ...state,
+        park: { ...state.park!, legacyEconomyThroughSeq: state.version + 1 },
+      };
+    }
     act({ type: 'SETTLE_EVENING', payload: {} });
     for (const { skuId, quantity } of planReplenishment(state, 'player'))
       act({ type: 'BUY_STANDARD', payload: { skuId, quantity } });
@@ -107,6 +120,7 @@ export function evaluatePerformance(state: GameState): PerformanceReport {
     { personality: park.neighbor.personality },
     last.day,
     applyCommand,
+    park.ledgers.player.filter((d) => d.storageFees === undefined).length,
   );
   const baselineNetWorth = baseline.park!.ledgers.player.at(-1)!.netWorth;
   const sum = (read: (d: typeof last) => number) => days.reduce((n, d) => n + read(d), 0);

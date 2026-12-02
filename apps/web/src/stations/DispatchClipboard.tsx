@@ -1,5 +1,6 @@
 import {
   SKUS,
+  batchMarketUnitPrice,
   ECONOMY,
   freeCrossDockBatches,
   availableCapacitySlots,
@@ -312,7 +313,7 @@ export function DispatchClipboard({
           </>
         ) : (
           <section className="clipboard-card">
-            <small>今日市集收购价（点击左侧任意货箱加入装车）</small>
+            <small>今日完好货收购价（点击左侧货箱查看批次售价）</small>
             <div className="clipboard-market-mini">
               <MarketBoard state={state} />
             </div>
@@ -364,6 +365,8 @@ export function DispatchClipboard({
                   <div className="pick-chip" key={p.slotId}>
                     <span>
                       <b>{p.slotId}</b> {SKUS[b.skuId].name}
+                      {!!b.humidityLossPercent && ` · 受潮折损 ${b.humidityLossPercent}%`}
+                      {mode === 'market' && ` · ${money(batchMarketUnitPrice(state, b))}/件`}
                     </span>
                     <div className="pick-chip-actions">
                       <Quantity

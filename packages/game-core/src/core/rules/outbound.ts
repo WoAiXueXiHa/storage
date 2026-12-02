@@ -1,7 +1,7 @@
 import { ECONOMY } from '../../config/economy.js';
 import { DOCK } from '../../config/layout.js';
 import { SKUS } from '../../config/skus.js';
-import { orderRevenue } from '../market.js';
+import { batchMarketUnitPriceCents, orderRevenue } from '../market.js';
 import { calculatePathSteps, calculateRoutePath } from '../pathing.js';
 import { activeWarehouse, failure, positiveQuantity, warehouseResult } from '../state.js';
 import type {
@@ -150,7 +150,7 @@ export function previewOutbound(
   const totals = new Map<SkuId, number>();
   const usedSlots: SlotState[] = [];
   let maxRate = 0;
-  let revenue = 0;
+  let revenueCents = 0;
   for (const { slotId, quantity } of picks) {
     if (picked.has(slotId)) return failure('ERR_DUPLICATE_SLOT', '拣货清单重复指定货位');
     if (!positiveQuantity(quantity)) return failure('ERR_INVALID_QUANTITY', '拣货数量必须为正整数');
@@ -164,7 +164,7 @@ export function previewOutbound(
     usedSlots.push(slot);
     selectedBatches.push(batch);
     totals.set(batch.skuId, (totals.get(batch.skuId) ?? 0) + quantity);
-    revenue += state.market[batch.skuId].marketPrice * quantity;
+    revenueCents += batchMarketUnitPriceCents(state, batch) * quantity;
     maxRate = Math.max(maxRate, SKUS[batch.skuId].handlingCostPerStep);
   }
 
@@ -179,6 +179,7 @@ export function previewOutbound(
     selectedBatches.push(batch);
     totals.set(batch.skuId, (totals.get(batch.skuId) ?? 0) + quantity);
   }
+  let revenue = Math.round(revenueCents / 100);
   let complete = true;
   if (orders.length) {
     const items = orders.flatMap((o) => o.items);

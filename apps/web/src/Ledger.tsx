@@ -96,6 +96,7 @@ export function useTransactions(state: ParkGame) {
     const days = new Map<number, Transaction[]>();
     let current: GameState = createParkState(state.park.seed, {
       personality: state.park.neighbor.personality,
+      legacyEconomyThroughSeq: state.park.legacyEconomyThroughSeq,
     });
     for (const { action, day } of state.actionLog) {
       const result = dispatchAction(current, action);
@@ -144,6 +145,12 @@ export function Bill({
             <dd>{money(s[k as keyof typeof summaryFields])}</dd>
           </div>
         ))}
+        {l.storageFees !== undefined && (
+          <div>
+            <dt>仓储保管费</dt>
+            <dd>{money(l.storageFees)}</dd>
+          </div>
+        )}
         {Object.entries(parkFields).map(([k, label]) => (
           <div key={k}>
             <dt>{label}</dt>

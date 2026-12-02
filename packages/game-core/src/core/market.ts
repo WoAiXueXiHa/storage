@@ -5,6 +5,7 @@ import type {
   CustomerOrder,
   DailyActivity,
   GameState,
+  InventoryBatch,
   MarketQuote,
   OrderItem,
   SkuId,
@@ -119,4 +120,16 @@ function quoteMarket(today: ReturnType<typeof samplePrices>, cursor: number) {
     };
   }
   return market;
+}
+
+export function remainingValueFactor(batch: InventoryBatch): number {
+  return (100 - (batch.humidityLossPercent ?? 0)) / 100;
+}
+
+export function batchMarketUnitPriceCents(state: GameState, batch: InventoryBatch): number {
+  return state.market[batch.skuId].marketPrice * (100 - (batch.humidityLossPercent ?? 0));
+}
+
+export function batchMarketUnitPrice(state: GameState, batch: InventoryBatch): number {
+  return batchMarketUnitPriceCents(state, batch) / 100;
 }

@@ -49,7 +49,8 @@ describe('园区波次发运', () => {
       workFees: 100,
       idleFees: 0,
       fulfilledDueOrders: 1,
-      summary: { totalSteps: 18, pickingFees: 18 * 2 + 6, revenue: 90 + 13, closingCash: 1754 },
+      storageFees: 3,
+      summary: { totalSteps: 18, pickingFees: 18 * 2 + 6, revenue: 90 + 13, closingCash: 1751 },
     });
     expect(ledger.summary).toEqual(player(closed).summaries[0]);
     expect(
@@ -146,7 +147,7 @@ describe('B1 运力与现金账', () => {
     const cash = player(s).cash;
     s = step(s, settle);
     // 5 格需 3 辆整车，减 1 辆外租，2 台自备车均作业。违约 25×20%=5。
-    expect(player(s).cash).toBe(cash - 100 - 5 - 30 - 8 - 4 - 20);
+    expect(player(s).cash).toBe(cash - 100 - 5 - 30 - 8 - 4 - 20 - 3);
     expect(s.park!.ledgers.player[0]).toMatchObject({
       workFees: 100,
       idleFees: 0,

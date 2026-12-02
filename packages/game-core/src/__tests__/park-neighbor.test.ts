@@ -150,6 +150,23 @@ describe('双方货物交易', () => {
       unitCost: 100,
     });
   });
+  it('跨仓转移保留受潮折损和来源余量', () => {
+    const state = dispatchYard();
+    const source = state.warehouses['rival-b']!.staging.find((b) => b.skuId === 'snack')!;
+    source.humidityLossPercent = 10;
+    const next = step(state, {
+      type: 'NEGOTIATE_NEIGHBOR',
+      payload: { topic: 'buy_stock', skuId: 'snack', quantity: 2, offerUnitPrice: 100 },
+    });
+    expect(player(next).staging.at(-1)).toMatchObject({
+      skuId: 'snack',
+      quantity: 2,
+      humidityLossPercent: 10,
+    });
+    expect(
+      next.warehouses['rival-b']!.staging.find((b) => b.batchId === source.batchId),
+    ).toMatchObject({ quantity: source.quantity - 2, humidityLossPercent: 10 });
+  });
   it('只匀剩一天鲜货，数量、折价空间、买家现金均受约束', () => {
     let s = dispatchYard();
     rejected(s, sell(1, 1), 'ERR_NOT_EXPIRING');

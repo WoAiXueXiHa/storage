@@ -37,6 +37,7 @@ export interface InventoryBatch {
   unitCost: number;
   receivedDay: number;
   remainingDays: number | null;
+  humidityLossPercent?: number;
 }
 
 export type StagingBatch = InventoryBatch;
@@ -121,6 +122,7 @@ export type FacilityUpgradeId =
 export type WeatherKind = 'sunny' | 'cloudy' | 'rainy';
 export type VentilationMode = 'ventilate' | 'seal';
 export interface ParkOptions {
+  legacyEconomyThroughSeq?: number;
   personality?: NeighborPersonality;
 }
 export interface RushOrder {
@@ -201,6 +203,7 @@ export interface ParkDailyActivity {
   eveningPurchaseSpend: number;
 }
 export interface ParkDayLedger extends ParkDailyActivity {
+  storageFees?: number;
   day: number;
   warehouseId: ParkWarehouseId;
   openingNetWorth: number;
@@ -234,6 +237,7 @@ export interface PerformanceReport {
   totalScore: number;
 }
 export interface ParkState {
+  legacyEconomyThroughSeq: number;
   upgrades: Record<ParkWarehouseId, FacilityUpgradeId[]>;
   seed: number;
   phase: DayPhase;

@@ -69,6 +69,7 @@ export function initializePark(
     warehouses,
     market: day.market,
     park: {
+      legacyEconomyThroughSeq: options.legacyEconomyThroughSeq ?? 0,
       seed,
       envRngState: forecast.envRngState,
       weather: 'sunny',
@@ -197,6 +198,7 @@ function settle(state: GameState): ActionResult {
     activity = { ...park.activity },
     lotQuality = { ...park.lotQuality };
   const events: DomainEvent[] = [];
+  const useNewEconomy = state.version >= park.legacyEconomyThroughSeq;
   for (const id of owners) {
     const w = warehouses[id]!,
       fleet = park.fleets[id],
@@ -209,8 +211,29 @@ function settle(state: GameState): ActionResult {
       humidityViolations: env.humidityViolations,
       maintenanceFees: env.maintenanceFees,
     };
+    const storageFees = useNewEconomy
+      ? Object.values(w.slots).filter((slot) => slot.batch).length
+      : 0;
+    const slots = { ...w.slots };
+    if (useNewEconomy) {
+      for (const id of env.dampSlots) {
+        const slot = slots[id];
+        const batch = slot.batch!;
+        slots[id] = {
+          ...slot,
+          batch: {
+            ...batch,
+            humidityLossPercent: Math.min(15, (batch.humidityLossPercent ?? 0) + 5),
+          },
+        };
+      }
+    }
     const closed = settleWarehouse(
-      { ...w, cash: w.cash - fees.workFees - fees.idleFees - env.maintenanceFees },
+      {
+        ...w,
+        slots,
+        cash: w.cash - fees.workFees - fees.idleFees - env.maintenanceFees - storageFees,
+      },
       state.day,
       env.extraDecay,
       park.upgrades[id],
@@ -220,6 +243,7 @@ function settle(state: GameState): ActionResult {
     const ledger: ParkDayLedger = {
       ...activity[id],
       ...fees,
+      ...(useNewEconomy ? { storageFees } : {}),
       day: state.day,
       warehouseId: id,
       fleet,

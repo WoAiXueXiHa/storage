@@ -143,7 +143,12 @@ function parseFile(raw: string): SaveFileV2 {
   if (!member(['rational', 'reciprocal', 'opportunistic'])(personality))
     invalid('neighbor.personality');
   if (!Array.isArray(state.actionLog)) invalid('actionLog');
+  const legacySnapshot = !Object.hasOwn(park, 'legacyEconomyThroughSeq');
+  const legacyThrough = legacySnapshot ? state.actionLog.length : park.legacyEconomyThroughSeq;
+  if (!uint(legacyThrough) || Number(legacyThrough) > state.actionLog.length)
+    invalid('park.legacyEconomyThroughSeq');
   let replayed: GameState = createParkState(seed, {
+    legacyEconomyThroughSeq: legacyThrough as number,
     personality: personality as NeighborPersonality,
   });
   for (const entry of state.actionLog) {
@@ -173,8 +178,17 @@ function parseFile(raw: string): SaveFileV2 {
     Array.isArray(v) && v.every(facilityId) && new Set(v).size === v.length;
   if (!matches(park.upgrades, { player: facilities, 'rival-b': facilities }))
     invalid('park.upgrades');
-  verifySnapshot(file, { formatVersion: 2, seed, state: replayed }, 'save');
-  return file as unknown as SaveFileV2;
+  const { legacyEconomyThroughSeq: _, ...originalPark } = replayed.park!;
+  verifySnapshot(
+    file,
+    {
+      formatVersion: 2,
+      seed,
+      state: { ...replayed, park: legacySnapshot ? originalPark : replayed.park },
+    },
+    'save',
+  );
+  return { formatVersion: 2, seed, state: replayed as SaveFileV2['state'] };
 }
 
 type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;

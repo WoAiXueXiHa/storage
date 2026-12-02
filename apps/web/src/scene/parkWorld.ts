@@ -318,6 +318,21 @@ export function moveWithSliding(
   return current;
 }
 
+export const WALK_SPEED = 195;
+
+export function walkingStep(
+  dx: number,
+  dy: number,
+  elapsedSeconds: number,
+  toTarget: boolean,
+): Point {
+  const distance = Math.hypot(dx, dy);
+  if (distance === 0) return { x: 0, y: 0 };
+  const travel = WALK_SPEED * elapsedSeconds;
+  if (toTarget && travel >= distance) return { x: dx, y: dy };
+  return { x: (dx / distance) * travel, y: (dy / distance) * travel };
+}
+
 export function moveAlongRoute(
   pos: Point,
   dx: number,

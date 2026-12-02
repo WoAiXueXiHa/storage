@@ -16,6 +16,7 @@ import {
   findPathToNearest,
   canWalkBetween,
   moveAlongRoute,
+  walkingStep,
   moveWithSliding,
   getDynamicVehicleObstacles,
   routeToWorldPoints,
@@ -214,5 +215,31 @@ describe('园区人行道、过道打通与物理碰撞', () => {
         expect(p.x === q.x || p.y === q.y).toBe(true);
       }
     }
+  });
+});
+
+describe('方向键与点击行走', () => {
+  it.each([15, 30, 60, 144])('%i FPS 时直走和斜走均为 195 世界像素/秒', (fps) => {
+    for (const direction of [
+      { x: 1, y: 0 },
+      { x: 1, y: 1 },
+    ]) {
+      const length = Math.hypot(direction.x, direction.y);
+      const target = { x: (direction.x * 195) / length, y: (direction.y * 195) / length };
+      let keyboard = { x: 0, y: 0 };
+      let click = { x: 0, y: 0 };
+      for (let frame = 0; frame < fps; frame++) {
+        const keyStep = walkingStep(direction.x, direction.y, 1 / fps, false);
+        const clickStep = walkingStep(target.x - click.x, target.y - click.y, 1 / fps, true);
+        keyboard = { x: keyboard.x + keyStep.x, y: keyboard.y + keyStep.y };
+        click = { x: click.x + clickStep.x, y: click.y + clickStep.y };
+      }
+      expect(Math.hypot(keyboard.x, keyboard.y)).toBeCloseTo(195);
+      expect(Math.hypot(click.x - target.x, click.y - target.y)).toBeCloseTo(0);
+    }
+  });
+
+  it('点击近处时按剩余距离停下', () => {
+    expect(walkingStep(2, 3, 0.04, true)).toEqual({ x: 2, y: 3 });
   });
 });
