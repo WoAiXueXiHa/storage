@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   analyzeEiqSlotting,
+  createParkState,
   createInitialState,
   compareBatchPicking,
   dispatchAction,
@@ -258,4 +259,30 @@ it('近七日全状态订单和中标急单：IK/IQ 排序、EQ/EN 与两种错�
   );
   expect(analyzeEiqSlotting(deep, 1).orderCount).toBe(1);
   expect(analyzeEiqSlotting(yard())).toMatchObject({ eq: 0, en: 0, orderCount: 0 });
+});
+
+it('一元急单拆价两行：IK 加一、IQ 加五，按 SKU 合并前后储位分析相同', () => {
+  const state = createParkState(42),
+    before = analyzeEiqSlotting(state).rows.find((r) => r.skuId === 'snack')!;
+  const won = step(state, {
+    type: 'SUBMIT_RUSH_BID',
+    payload: { pass: false, goodsBid: 1, serviceBid: 0 },
+  });
+  const rush = player(won).orders.find((o) => o.id.startsWith('rush-'))!;
+  expect(rush.items.reduce((n, l) => n + l.unitPrice * l.quantity, 0)).toBe(1);
+  expect(rush.items.filter((l) => l.skuId === 'snack')).toEqual([
+    { skuId: 'snack', quantity: 4, unitPrice: 0 },
+    { skuId: 'snack', quantity: 1, unitPrice: 1 },
+  ]);
+  const split = analyzeEiqSlotting(won);
+  expect(split.rows.find((r) => r.skuId === 'snack')).toMatchObject({
+    ik: before.ik + 1,
+    iq: before.iq + 5,
+  });
+  const merged = JSON.parse(JSON.stringify(won)) as typeof won;
+  player(merged).orders.find((o) => o.id === rush.id)!.items = [
+    ...rush.items.filter((l) => l.skuId !== 'snack'),
+    { skuId: 'snack', quantity: 5, unitPrice: 1 },
+  ];
+  expect(analyzeEiqSlotting(merged)).toEqual(split);
 });

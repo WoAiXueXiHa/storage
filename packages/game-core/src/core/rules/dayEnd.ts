@@ -15,6 +15,13 @@ import type {
 } from '../types.js';
 import { receivePurchase } from './purchase.js';
 
+export function previewDuePenalties(orders: readonly CustomerOrder[], day: number) {
+  const rows = orders
+    .filter((o) => o.status === 'open' && o.dueDay === day)
+    .map((o) => ({ orderId: o.id, penalty: orderPenalty(o) }));
+  return { rows, total: rows.reduce((sum, row) => sum + row.penalty, 0) };
+}
+
 export function settleWarehouse(
   warehouse: WarehouseState,
   day: number,
@@ -53,12 +60,11 @@ export function settleWarehouse(
   });
 
   // 2. 逐单计违约金，每张订单独立四舍五入。
-  let penalties = 0;
-  const orders = warehouse.orders.map((order): CustomerOrder => {
-    if (order.status !== 'open' || order.dueDay !== day) return order;
-    penalties += orderPenalty(order);
-    return { ...order, status: 'expired' };
-  });
+  const { rows, total: penalties } = previewDuePenalties(warehouse.orders, day);
+  const expired = new Set(rows.map((row) => row.orderId));
+  const orders = warehouse.orders.map((order): CustomerOrder =>
+    expired.has(order.id) ? { ...order, status: 'expired' } : order,
+  );
   cash -= penalties;
 
   // 3. 运维费使用衰减前的占用快照。

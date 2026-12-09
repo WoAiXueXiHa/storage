@@ -211,10 +211,11 @@ export function analyzeEiqSlotting(state: GameState, windowDays = 7) {
   let units = 0,
     items = 0;
   for (const order of orders) {
-    items += new Set(order.items.map((line) => line.skuId)).size;
+    const skus = new Set(order.items.map((line) => line.skuId));
+    items += skus.size;
+    for (const skuId of skus) totals.get(skuId)!.ik++;
     for (const line of order.items) {
       const row = totals.get(line.skuId)!;
-      row.ik++;
       row.iq += line.quantity;
       units += line.quantity;
     }

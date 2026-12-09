@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   calculateFleetFees,
+  previewDuePenalties,
   analyzeEiqSlotting,
   FACILITY_UPGRADES,
   SKUS,
@@ -12,6 +13,28 @@ import { Bill, Report, useTransactions } from '../Ledger';
 import { OrderCard, Procurement } from '../WorkPanel';
 import { money } from '../ui';
 import type { StationProps, ParkGame } from '../parkUi';
+
+function PenaltyPreview({ state }: { state: ParkGame }) {
+  const { rows, total } = previewDuePenalties(state.warehouses.player!.orders, state.day);
+  return (
+    <section className="ticket" aria-label="结账预览">
+      <h3>结账预览 · 今日到期未发</h3>
+      {rows.length ? (
+        <ul>
+          {rows.map(({ orderId, penalty }) => (
+            <li key={orderId}>
+              {orderId} · {money(penalty)}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>今天没有到期未发的订单。</p>
+      )}
+      <strong>预计违约金 {money(total)}</strong>
+      <p>仅预览违约金，尚未结账。仍可返回配货。</p>
+    </section>
+  );
+}
 
 function EveningBill({ state }: { state: ParkGame }) {
   const rows = useTransactions(state);
@@ -86,9 +109,9 @@ function Facilities({ state, act }: StationProps) {
         <thead>
           <tr>
             <th>商品</th>
-            <th>IK 行次</th>
+            <th>IK 含该品项的订单数</th>
             <th>IQ 件数</th>
-            <th>ABC</th>
+            <th>频次排名分档</th>
           </tr>
         </thead>
         <tbody>
@@ -205,6 +228,7 @@ export function OfficeDeskModal({
             叉车成本预估 · 作业 {fees.workingOwned} 台 {money(fees.workFees)} · 闲置{' '}
             {fees.idleOwned} 台 {money(fees.idleFees)} · 外租 {money(fees.publicRentalFees)}
           </p>
+          {phase === 'dispatch' && <PenaltyPreview state={state} />}
           {phase === 'dispatch' && (
             <div className="form-line">
               <button type="button" onClick={openDispatch}>

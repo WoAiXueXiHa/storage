@@ -27,7 +27,7 @@ import {
   operateNeighbor,
   restockNeighbor,
 } from './neighbor.js';
-import { parkPutaway, parkOutbound, recordActivity } from './operations.js';
+import { parkPutaway, parkOutbound, recordActivity, tracksTripStatistics } from './operations.js';
 
 import { cleanLot, drawLotQuality, inspectBatch } from './quality.js';
 import { relocateSlot, upgradeFacility } from './slotting.js';
@@ -69,6 +69,7 @@ export function initializePark(
     warehouses,
     market: day.market,
     park: {
+      legacyStatisticsThroughSeq: options.legacyStatisticsThroughSeq ?? 0,
       legacyEconomyThroughSeq: options.legacyEconomyThroughSeq ?? 0,
       seed,
       envRngState: forecast.envRngState,
@@ -242,6 +243,7 @@ function settle(state: GameState): ActionResult {
     const due = closed.orders.filter((o) => o.dueDay === state.day);
     const ledger: ParkDayLedger = {
       ...activity[id],
+      ...(tracksTripStatistics(state) ? { violatingTrips: activity[id].violatingTrips ?? 0 } : {}),
       ...fees,
       ...(useNewEconomy ? { storageFees } : {}),
       day: state.day,

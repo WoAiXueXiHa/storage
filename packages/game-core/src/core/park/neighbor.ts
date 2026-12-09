@@ -236,6 +236,7 @@ function transferStock(
       handledUnits: units,
       pickedUnits: units,
       pickingTrips: 1,
+      violatingTrips: Number(preview.fifoViolations.length > 0),
     });
   } else {
     source = {

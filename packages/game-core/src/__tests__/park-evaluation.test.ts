@@ -4,6 +4,8 @@ import {
   calculateOrderWorkload,
   createParkState,
   evaluatePerformance,
+  reportNetWorth,
+  summarizeTripCompliance,
   generateParkDay,
   marketSaleTrends,
   previewOutbound,
@@ -180,7 +182,8 @@ describe('双季评估与基准重放', () => {
     expect(report.openingNetWorth).toBe(ledgers.player[13]!.netWorth);
     expect(report.closingNetWorth).toBe(ledgers.player[41]!.netWorth);
     expect(report.baselineNetWorth).toBe(report.closingNetWorth);
-    expect(report.relativeToBaseline).toBe(1);
+    expect(report.baselineNetWorth).toBeLessThan(0);
+    expect(report.relativeToBaseline).toBeNull();
     const selected = ledgers.player.slice(-28);
     const due = selected.reduce((n, d) => n + d.dueOrders, 0),
       done = selected.reduce((n, d) => n + d.fulfilledDueOrders, 0);
@@ -209,4 +212,53 @@ describe('双季评估与基准重放', () => {
       runBaselineAgent(23, options, 2).market,
     );
   });
+});
+
+it('按期初绝对值说明净资产变化，负或零基准只比较差额', () => {
+  const result = reportNetWorth({
+    openingNetWorth: -3762,
+    closingNetWorth: -15686,
+    baselineNetWorth: -12393,
+  });
+  expect(result).toMatchObject({ change: -11924, baselineDifference: -3293, baselineRatio: null });
+  expect(result.relativeChange).toBeCloseTo(-3.16959, 4);
+  expect(
+    reportNetWorth({ openingNetWorth: -100, closingNetWorth: -50, baselineNetWorth: 0 })
+      .relativeChange,
+  ).toBe(0.5);
+  expect(
+    reportNetWorth({ openingNetWorth: 100, closingNetWorth: 50, baselineNetWorth: 25 }),
+  ).toMatchObject({ relativeChange: -0.5, baselineRatio: 2 });
+  expect(
+    reportNetWorth({ openingNetWorth: 0, closingNetWorth: 3, baselineNetWorth: 0 }).relativeChange,
+  ).toBeNull();
+});
+it('一趟三个 SKU 违规只扣一趟，混合期按覆盖日取样', () => {
+  let s = dispatchYard();
+  const w = player(s);
+  const slots = ['A-2-01', 'B-1-01', 'C-1-01'] as const;
+  for (const id of slots) {
+    const b = w.slots[id].batch!;
+    const dup = ({ 'A-2-01': 'A-2-02', 'B-1-01': 'B-1-02', 'C-1-01': 'C-1-02' } as const)[id];
+    w.slots[dup]!.batch = { ...b, batchId: 'earlier-' + id, receivedDay: b.receivedDay - 1 };
+  }
+  s = step(s, {
+    type: 'SELL_TO_MARKET',
+    payload: { picks: slots.map((slotId) => ({ slotId, quantity: 1 })) },
+  });
+  for (let i = 0; i < 2; i++)
+    s = step(s, {
+      type: 'SELL_TO_MARKET',
+      payload: { picks: [{ slotId: 'B-1-02', quantity: 1 }] },
+    });
+  s = step(s, settle);
+  const day = s.park!.ledgers.player[0]!;
+  expect(day.summary.fifoViolations).toBe(3);
+  expect(summarizeTripCompliance([day, { pickingTrips: 12 }])).toEqual({
+    coveredDays: 1,
+    trips: 3,
+    violatingTrips: 1,
+    rate: 2 / 3,
+  });
+  expect(summarizeTripCompliance([{ pickingTrips: 0, violatingTrips: 0 }]).rate).toBeNull();
 });

@@ -4,6 +4,7 @@ import {
   ECONOMY,
   freeCrossDockBatches,
   availableCapacitySlots,
+  courseInventory,
   calculateOrderWorkload,
   orderPenalty,
   orderRevenue,
@@ -192,7 +193,7 @@ export function DispatchClipboard({
                           {rush ? '急单' : `老客 #${idx + 1}`}
                         </span>
                         <small>
-                          {isBatch && `${calculateOrderWorkload(o.items, rush)} 格 · `}
+                          第 {o.dueDay} 天到期 · {calculateOrderWorkload(o.items, rush)} 格 ·{' '}
                           {money(orderRevenue(o))}
                         </small>
                       </button>
@@ -225,14 +226,23 @@ export function DispatchClipboard({
                       )
                     )}
 
+                    <small>
+                      本趟需 {workload} 格 · 今日剩余 {remainingSlots} 格运力
+                    </small>
                     <ul className="demand-checklist">
                       {[...demand.entries()].map(([skuId, requiredQty]) => {
                         const got = pickedBySku.get(skuId) ?? 0;
                         const done = got >= requiredQty;
+                        const { shelf, dock } = courseInventory(wh, skuId);
+                        const short = requiredQty - shelf - dock;
                         return (
                           <li key={skuId} className={done ? 'done' : ''}>
                             <span>{done ? '☑' : '☐'}</span>
-                            <span>{SKUS[skuId].name}</span>
+                            <span>
+                              {SKUS[skuId].name}
+                              {!done && ` · 还需选 ${requiredQty - got} 件`}
+                              {short > 0 && ` · 库存不足 ${short} 件（含月台）`}
+                            </span>
                             <b>
                               {got}/{requiredQty}
                             </b>

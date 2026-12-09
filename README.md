@@ -15,6 +15,8 @@ npm run dev
 
 验证源码可运行 `npm run typecheck`、`npm test`、`npm run build`。网页构建结果在 `apps/web/dist`。ZIP 内的 `SOURCE-COMMIT.txt` 记录源码对应的 Git 提交。
 
+浏览器首日回归：首次运行 `npx playwright install chromium`，然后执行 `npm run test:browser`。若本机已有 Google Chrome，可改用 `CHROME_CHANNEL=chrome npm run test:browser`（macOS/Linux）。测试在隔离的浏览器环境启动本地构建，不读取玩家存档。
+
 ## 基本操作
 
 - 方向键或点击地面移动，速度均为每秒 195 世界像素。滚轮缩放。靠近货格或站点时按 **E** 交互，**Esc** 收起手持货箱或工单夹板。
@@ -114,7 +116,9 @@ npm run dev
 | 养护 | 15%  | 过期损耗、应急采购占比、月台滞留和存储违规。             |
 | 协同 | 15%  | 实际占用运力与可用运力之比，以及协作节省。               |
 
-完整业务定义见 [架构与领域规格](docs/ARCHITECTURE.md)。
+**怎样读这些数字？** EIQ 统计的是客户下单需求，不是实际出库量。同一单同一品项即使拆成两个成交单价，品项频次也只算一次。储位建议按频次排名固定分档，不是按年度资金占用累计贡献做 ABC。路线建议仅在折返与 S 型之间比较；到期订单履约率不是库存服务水平 α 或 β。设施容量倍率、湿度阈值和固定抽检命中率都是游戏参数，不是堆垛、露点或验收抽样公式。
+
+晚间采购页的[课程实验台](docs/COURSE-LAB.md)将「是否到补货点」与「订多少」分开；查看建议不会下单。堆垛和叉车配置例题也不改变园区容量或日费。各项计算的假设和历史统计口径见[架构与领域规格](docs/ARCHITECTURE.md)。
 
 ## 源码包内容
 

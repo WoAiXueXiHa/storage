@@ -14,6 +14,12 @@ export {
 } from './core/engine.js';
 export * from './config/park.js';
 export {
+  courseFleet,
+  cartonStack,
+  eveningReorder,
+  courseInventory,
+} from './core/park/courseLab.js';
+export {
   calculateOrderWorkload,
   availableCapacitySlots,
   calculateFleetFees,
@@ -39,6 +45,8 @@ export {
   recommendBatchFifoPicks,
   calculateNetWorth,
   evaluatePerformance,
+  reportNetWorth,
+  summarizeTripCompliance,
   runBaselineAgent,
 } from './core/park/evaluation.js';
 export { previewPutaway, type PutawayPreview } from './core/rules/storage.js';
@@ -52,3 +60,4 @@ export {
   type OutboundPreview,
   type OutboundDraft,
 } from './core/rules/outbound.js';
+export { previewDuePenalties } from './core/rules/dayEnd.js';

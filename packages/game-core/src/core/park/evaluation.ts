@@ -10,6 +10,7 @@ import type {
   GameState,
   GameAction,
   ParkOptions,
+  ParkDayLedger,
   PerformanceReport,
   WarehouseState,
 } from '../types.js';
@@ -109,6 +110,37 @@ export function runBaselineAgent(
   if (!Number.isSafeInteger(days) || days < 0) throw new RangeError('模拟天数必须是非负整数');
   return simulateBaseline(seed, options, days, dispatchAction);
 }
+export function reportNetWorth(
+  report: Pick<PerformanceReport, 'openingNetWorth' | 'closingNetWorth' | 'baselineNetWorth'>,
+) {
+  const { openingNetWorth, closingNetWorth, baselineNetWorth } = report;
+  const change = closingNetWorth - openingNetWorth;
+  return {
+    change,
+    relativeChange: openingNetWorth === 0 ? null : change / Math.abs(openingNetWorth),
+    baselineDifference: closingNetWorth - baselineNetWorth,
+    baselineRatio: baselineNetWorth > 0 ? closingNetWorth / baselineNetWorth : null,
+  };
+}
+export function summarizeTripCompliance(
+  days: readonly Pick<ParkDayLedger, 'pickingTrips' | 'violatingTrips'>[],
+) {
+  let coveredDays = 0,
+    trips = 0,
+    violatingTrips = 0;
+  for (const day of days) {
+    if (day.violatingTrips === undefined) continue;
+    coveredDays++;
+    trips += day.pickingTrips;
+    violatingTrips += day.violatingTrips;
+  }
+  return {
+    coveredDays,
+    trips,
+    violatingTrips,
+    rate: trips ? (trips - violatingTrips) / trips : null,
+  };
+}
 export function evaluatePerformance(state: GameState): PerformanceReport {
   const park = state.park!;
   const days = park.ledgers.player.slice(-E.evalCycleDays);
@@ -127,7 +159,17 @@ export function evaluatePerformance(state: GameState): PerformanceReport {
   const rate = (n: number, d: number) => (d > 0 ? n / d : 0);
   const score = (fraction: number) => Math.round(100 * Math.max(0, Math.min(1, fraction)));
   const profit = last.netWorth - first.openingNetWorth;
-  const netWorthReturn = first.openingNetWorth === 0 ? null : profit / first.openingNetWorth;
+  const useLegacy =
+    state.version <= park.legacyStatisticsThroughSeq && park.legacyStatisticsThroughSeq > 0;
+  const worth = reportNetWorth({
+    openingNetWorth: first.openingNetWorth,
+    closingNetWorth: last.netWorth,
+    baselineNetWorth,
+  });
+  const netWorthReturn =
+    useLegacy && first.openingNetWorth !== 0
+      ? profit / first.openingNetWorth
+      : worth.relativeChange;
   // 负净资产开季时按期初缺口衡量改善，避免亏损扩大反而提高分数。
   const growth =
     first.openingNetWorth === 0 ? Math.sign(profit) : profit / Math.abs(first.openingNetWorth);
@@ -138,7 +180,12 @@ export function evaluatePerformance(state: GameState): PerformanceReport {
     sum((d) => d.summary.totalSteps),
     units,
   );
-  const fifoCompliance = trips ? Math.max(0, 1 - sum((d) => d.summary.fifoViolations) / trips) : 0;
+  const tripCompliance = summarizeTripCompliance(days);
+  const fifoCompliance = useLegacy
+    ? trips
+      ? Math.max(0, 1 - sum((d) => d.summary.fifoViolations) / trips)
+      : 0
+    : (tripCompliance.rate ?? 0);
   const expired = sum((d) => d.summary.expiredUnits);
   const lossRate = rate(expired, expired + sum((d) => d.pickedUnits));
   const spotShare = rate(
@@ -191,7 +238,9 @@ export function evaluatePerformance(state: GameState): PerformanceReport {
     closingNetWorth: last.netWorth,
     netWorthReturn,
     baselineNetWorth,
-    relativeToBaseline: baselineNetWorth === 0 ? null : last.netWorth / baselineNetWorth,
+    relativeToBaseline:
+      useLegacy && baselineNetWorth !== 0 ? last.netWorth / baselineNetWorth : worth.baselineRatio,
+    ...(useLegacy ? {} : { tripCompliance }),
     scores,
     totalScore,
   };

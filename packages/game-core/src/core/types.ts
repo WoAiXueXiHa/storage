@@ -122,6 +122,7 @@ export type FacilityUpgradeId =
 export type WeatherKind = 'sunny' | 'cloudy' | 'rainy';
 export type VentilationMode = 'ventilate' | 'seal';
 export interface ParkOptions {
+  legacyStatisticsThroughSeq?: number;
   legacyEconomyThroughSeq?: number;
   personality?: NeighborPersonality;
 }
@@ -195,6 +196,7 @@ export interface ParkDailyActivity {
   handledUnits: number;
   pickedUnits: number;
   pickingTrips: number;
+  violatingTrips?: number;
   temperatureViolations: number;
   spotSpend: number;
   cooperationSavings: number;
@@ -225,6 +227,12 @@ export interface PerformanceReport {
   openingNetWorth: number;
   closingNetWorth: number;
   netWorthReturn: number | null;
+  tripCompliance?: {
+    coveredDays: number;
+    trips: number;
+    violatingTrips: number;
+    rate: number | null;
+  };
   baselineNetWorth: number;
   relativeToBaseline: number | null;
   scores: {
@@ -237,6 +245,7 @@ export interface PerformanceReport {
   totalScore: number;
 }
 export interface ParkState {
+  legacyStatisticsThroughSeq: number;
   legacyEconomyThroughSeq: number;
   upgrades: Record<ParkWarehouseId, FacilityUpgradeId[]>;
   seed: number;

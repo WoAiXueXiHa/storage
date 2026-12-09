@@ -11,6 +11,7 @@ import {
 } from '@storage/game-core';
 import { art, type StationProps, type ParkGame } from './parkUi';
 import { Quantity, money, trends } from './ui';
+import { CourseLab } from './CourseLab';
 
 export function OrderCard({
   order: o,
@@ -138,6 +139,9 @@ export function Procurement({ state, act, spot = false }: StationProps & { spot?
           </small>
         )}
       </div>
+      {!spot && state.park.phase === 'evening' && (
+        <CourseLab warehouse={state.warehouses.player!} skuId={skuId} fill={setQty} />
+      )}
       {!spot && (
         <>
           <h3>在途到货日历</h3>

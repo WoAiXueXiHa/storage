@@ -11,6 +11,14 @@ import type {
   PutawayPayload,
 } from '../types.js';
 
+// Only complete post-migration operating days have a known trip denominator.
+export function tracksTripStatistics(state: GameState) {
+  const cutoff = state.park!.legacyStatisticsThroughSeq;
+  if (cutoff === 0) return true;
+  if (state.version < cutoff) return false;
+  const lastLegacy = state.actionLog[cutoff - 1]!;
+  return lastLegacy.day < state.day || lastLegacy.action.type === 'SLEEP_NEXT_DAY';
+}
 export function recordActivity(
   state: GameState,
   owner: ParkWarehouseId,
@@ -18,7 +26,12 @@ export function recordActivity(
 ): GameState {
   const park = state.park!;
   const activity = { ...park.activity[owner] };
-  for (const key of Object.keys(delta) as (keyof ParkDailyActivity)[]) activity[key] += delta[key]!;
+  for (const key of Object.keys(delta) as (keyof ParkDailyActivity)[]) {
+    if (key === 'violatingTrips') {
+      if (tracksTripStatistics(state))
+        activity.violatingTrips = (activity.violatingTrips ?? 0) + delta[key]!;
+    } else activity[key] += delta[key]!;
+  }
   return { ...state, park: { ...park, activity: { ...park.activity, [owner]: activity } } };
 }
 export function parkPutaway(state: GameState, payload?: PutawayPayload): ActionResult {
@@ -100,6 +113,7 @@ export function parkOutbound(state: GameState, action: OutboundAction): ActionRe
         handledUnits: units,
         pickedUnits: units,
         pickingTrips: 1,
+        violatingTrips: Number(result.events.some((event) => event.type === 'FIFO_VIOLATION')),
       },
     ),
   };

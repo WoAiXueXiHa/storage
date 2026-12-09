@@ -16,7 +16,9 @@ export function SaveControls({
   newGame,
   exportSave,
   exportLegacySave,
+  firstStart = false,
 }: {
+  firstStart?: boolean;
   read: (file: File) => void;
   newGame: (personality: NeighborPersonality, seed?: number) => void;
   exportSave?: () => void;
@@ -59,11 +61,22 @@ export function SaveControls({
             }}
           />
         </label>
-        <button onClick={() => setCreating(true)}>新开一局</button>
+        {firstStart && (
+          <button className="primary" onClick={() => newGame('reciprocal')}>
+            快速开局
+          </button>
+        )}
+        <button onClick={() => setCreating(true)}>
+          {firstStart ? '指定 Seed 的课程实验' : '新开一局'}
+        </button>
       </div>
       {creating && (
         <Dialog title="新开一局" close={() => setCreating(false)}>
-          <p>确认后会替换当前园区存档。</p>
+          <p>
+            {firstStart
+              ? '选择对手并填写课程 Seed，可复现相同开局。'
+              : '确认后会替换当前园区存档。'}
+          </p>
           <div className="form-line">
             <label>
               B 仓对手{' '}

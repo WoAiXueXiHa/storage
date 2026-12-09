@@ -19,9 +19,6 @@ import {
   type NeighborPersonality,
   type OutboundAction,
   type PerformanceReport,
-  type Pick,
-  type RoutingPolicy,
-  type StagingPick,
   INSPECTION_FEES,
   REAR_CROSS_AISLE_Y,
   type Point,
@@ -47,13 +44,15 @@ import {
   manifestWarning,
   pickedBySku,
   phases,
+  personalities,
   phaseTitles,
   type Act,
   type ActiveOverlay,
   recordFleetAction,
   type ParkGame,
 } from './parkUi';
-import { DispatchClipboard, type DispatchMode } from './stations/DispatchClipboard';
+import { useDispatchDraft } from './stations/useDispatchDraft';
+import { DispatchClipboard } from './stations/DispatchClipboard';
 import { OfficeDeskModal } from './stations/OfficeDeskModal';
 import { NeighborModal } from './stations/NeighborModal';
 import { RentalMarketModal } from './stations/RentalMarketModal';
@@ -159,6 +158,7 @@ export function App() {
   const [issue, setIssue] = useState('');
   const [session, setSession] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [initialized, setInitialized] = useState(false);
 
   function persist(f: SaveFileV2) {
     try {
@@ -175,13 +175,10 @@ export function App() {
       setLegacyV1(legacy);
       const saved = storage.load();
       if (saved) setFile(saved);
-      else if (!legacy) {
-        const fresh = newFile();
-        persist(fresh);
-        setFile(fresh);
-      }
     } catch (err) {
       setProblem(message(err));
+    } finally {
+      setInitialized(true);
     }
   }, []);
 
@@ -227,12 +224,14 @@ export function App() {
     <fieldset disabled={loading} className="save-controls">
       {file && (
         <p>
-          本局 Seed {file.seed} · 第 {file.state.day} 天 · 已记录 {file.state.version} 条命令
+          本局 Seed {file.seed} · B 仓对手 {personalities[file.state.park.neighbor.personality]} ·
+          第 {file.state.day} 天 · 已记录 {file.state.version} 条命令
         </p>
       )}
       <SaveControls
         read={read}
         newGame={start}
+        firstStart={!file && !legacyV1 && !problem}
         exportSave={
           file
             ? () => downloadJson('禾仓-第' + file.state.day + '天.json', storage.exportJson(file))
@@ -262,6 +261,12 @@ export function App() {
                 ? `已发现本地 v1 单仓旧档（Seed ${legacyV1.file.seed} · 第 ${legacyV1.file.state.day} 天 · 已记录 ${legacyV1.file.state.version} 条命令）。当前 v2 双仓园区采用全新四时段协议，暂不支持自动迁移。系统已阻止自动新建覆盖，请先导出备份旧档后，再新开一局或导入 v2 存档。`
                 : `已发现本地 v1 旧档键（校验信息：${legacyV1.error}）。系统已阻止自动新建覆盖，请先导出原始备份后再新开一局或导入 v2 存档。`}
             </p>
+            {controls}
+          </>
+        ) : initialized ? (
+          <>
+            <h2>开始经营</h2>
+            <p>快速开局体验园区，或使用老师指定的 Seed 和对手开始实验。</p>
             {controls}
           </>
         ) : (
@@ -364,14 +369,26 @@ function Game({
   const [hoveredSlot, setHoveredSlot] = useState<SlotId | null>(null);
   const [nearSlotId, setNearSlotId] = useState<SlotId | null>(null);
 
-  // 实景拣货夹板状态
-  const [dispatchMode, setDispatchMode] = useState<DispatchMode>('order');
-  const [batchOrderIds, setBatchOrderIds] = useState<string[]>([]);
-  const [selectedOrderId, setSelectedOrderId] = useState<string | undefined>(openOrders[0]?.id);
-  const [picks, setPicks] = useState<Pick[]>([]);
-  const [stagingPicks, setStagingPicks] = useState<StagingPick[]>([]);
-  const [routing, setRouting] = useState<RoutingPolicy>('return');
-  const [fifoOn, setFifoOn] = useState(false);
+  const {
+    dispatchMode,
+    setDispatchMode,
+    selectedOrder,
+    setSelectedOrderId,
+    selectedBatchOrders,
+    setBatchOrderIds,
+    picks,
+    setPicks,
+    stagingPicks,
+    setStagingPicks,
+    routing,
+    setRouting,
+    fifoOn,
+    setFifoOn,
+    clearPicks,
+    changeDispatchMode,
+    selectOrder,
+    toggleBatchOrder,
+  } = useDispatchDraft(openOrders);
 
   const simulationRef = useRef<ReturnType<typeof createFleetSimulation> | null>(null);
   if (!simulationRef.current) simulationRef.current = createFleetSimulation(fleet);
@@ -400,30 +417,6 @@ function Game({
     }
   }, [heldBatchId, heldBatch]);
 
-  // 保证选中的出库订单有效
-  const selectedOrder = useMemo(
-    () => openOrders.find((o) => o.id === selectedOrderId) ?? openOrders[0],
-    [openOrders, selectedOrderId],
-  );
-  const selectedBatchOrders = useMemo(
-    () => openOrders.filter((o) => batchOrderIds.includes(o.id)),
-    [openOrders, batchOrderIds],
-  );
-
-  const clearPicks = useCallback(() => {
-    setPicks([]);
-    setStagingPicks([]);
-  }, []);
-
-  function changeDispatchMode(mode: DispatchMode) {
-    if (mode === dispatchMode) return;
-    if (mode === 'batch' && selectedBatchOrders.length < 2) {
-      setBatchOrderIds(openOrders.slice(0, 2).map((o) => o.id));
-    }
-    setDispatchMode(mode);
-    clearPicks();
-  }
-
   // 数字键 1-6 快捷拿取热键栏货箱，Esc 收起当前手头箱子或夹板
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -433,8 +426,10 @@ function Game({
 
       if (e.key === 'Escape') {
         if (heatActive) setHeatOn(false);
-        else if (overlay === 'dispatch') setOverlay(null);
-        else if (heldBatchId) setHeldBatchId(null);
+        else if (overlay === 'dispatch') {
+          clearPicks();
+          setOverlay(null);
+        } else if (heldBatchId) setHeldBatchId(null);
         return;
       }
 
@@ -453,7 +448,7 @@ function Game({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [overlay, heldBatchId, wh.staging, heatActive]);
+  }, [overlay, heldBatchId, wh.staging, heatActive, clearPicks]);
 
   const act: Act = useCallback(
     (input) => {
@@ -1101,20 +1096,11 @@ function Game({
           orders={openOrders}
           selectedOrder={selectedOrder}
           selectedBatchOrders={selectedBatchOrders}
-          onToggleBatchOrder={(id) => {
-            const ids = selectedBatchOrders.map((o) => o.id);
-            setBatchOrderIds(
-              ids.includes(id) ? ids.filter((selected) => selected !== id) : [...ids, id],
-            );
-            clearPicks();
-          }}
+          onToggleBatchOrder={toggleBatchOrder}
           demand={pickingOrderDemand}
           pickedBySku={selectedQuantities}
           preview={outboundPreview}
-          onSelectOrder={(id) => {
-            setSelectedOrderId(id);
-            clearPicks();
-          }}
+          onSelectOrder={selectOrder}
           fifoOn={fifoOn}
           onToggleFifo={setFifoOn}
           picks={picks}
@@ -1133,7 +1119,10 @@ function Game({
           onRemovePick={(slotId) => setPicks((prev) => prev.filter((p) => p.slotId !== slotId))}
           onClearPicks={clearPicks}
           onDispatch={handleDispatchSubmit}
-          onClose={() => setOverlay(null)}
+          onClose={() => {
+            clearPicks();
+            setOverlay(null);
+          }}
         />
       )}
 

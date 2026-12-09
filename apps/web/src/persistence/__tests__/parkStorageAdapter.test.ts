@@ -368,3 +368,61 @@ describe('双仓园区存档边界（ParkStorageAdapter）', () => {
     expect(adapter.load()).toStrictEqual(file);
   });
 });
+
+const frozenFixtures = import.meta.glob('./fixtures/efe7930-*.save', {
+  eager: true,
+  query: '?raw',
+  import: 'default',
+});
+it.each(['morning', 'evening', 'season'])('efe7930 原版 %s 存档严格重放、续日并再导入', (name) => {
+  const raw = frozenFixtures[`./fixtures/efe7930-${name}.json.save`] as string;
+  const original = JSON.parse(raw) as SaveFileV2;
+  const { adapter } = setup();
+  const file = adapter.importJson(raw);
+  let state = file.state;
+  const { legacyStatisticsThroughSeq, ...park } = state.park;
+  expect({ ...state, park }).toStrictEqual(original.state);
+  expect(legacyStatisticsThroughSeq).toBe(state.actionLog.length);
+  function act(action: GameAction) {
+    const r = dispatchAction(state, action);
+    if (!r.ok) throw Error(r.error.message);
+    state = r.nextState as SaveFileV2['state'];
+  }
+  if (state.park.phase === 'evening')
+    act({ actionId: 'continue-sleep', type: 'SLEEP_NEXT_DAY', payload: {} });
+  act({ actionId: 'continue-pass', type: 'SUBMIT_RUSH_BID', payload: { pass: true } });
+  act({ actionId: 'continue-settle', type: 'SETTLE_EVENING', payload: {} });
+  expect(state.park.ledgers.player.at(-1)!.violatingTrips).toBe(0);
+  act({ actionId: 'complete-day', type: 'SLEEP_NEXT_DAY', payload: {} });
+  expect(adapter.importJson(adapter.exportJson({ ...file, state })).state).toStrictEqual(state);
+});
+
+it('旧档在白天迁移不把当日未知违规趟数记为零；新旧窗口只统计完整新日', () => {
+  const { adapter } = setup();
+  let state = createParkState(42, { legacyStatisticsThroughSeq: 1 });
+  function act(action: GameAction) {
+    const r = dispatchAction(state, action);
+    if (!r.ok) throw Error(r.error.message);
+    state = r.nextState as typeof state;
+  }
+  act({ actionId: 'old-pass', type: 'SUBMIT_RUSH_BID', payload: { pass: true } });
+  const { legacyStatisticsThroughSeq: _, ...oldPark } = state.park;
+  state = adapter.importJson(
+    JSON.stringify({ formatVersion: 2, seed: 42, state: { ...state, park: oldPark } }),
+  ).state;
+  for (let day = 1; day <= 14; day++) {
+    if (day > 1) act({ actionId: 'pass-' + day, type: 'SUBMIT_RUSH_BID', payload: { pass: true } });
+    act({ actionId: 'settle-' + day, type: 'SETTLE_EVENING', payload: {} });
+    act({ actionId: 'sleep-' + day, type: 'SLEEP_NEXT_DAY', payload: {} });
+  }
+  expect(state.park.ledgers.player[0]).not.toHaveProperty('violatingTrips');
+  expect(state.park.reports[0]!.tripCompliance).toEqual({
+    coveredDays: 13,
+    trips: 0,
+    violatingTrips: 0,
+    rate: null,
+  });
+  expect(
+    adapter.importJson(adapter.exportJson({ formatVersion: 2, seed: 42, state })).state,
+  ).toStrictEqual(state);
+});

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import {
   createParkState,
   dispatchAction,
+  reportNetWorth,
   SKUS,
   type GameState,
   type ActionResult,
@@ -96,6 +97,7 @@ export function useTransactions(state: ParkGame) {
     const days = new Map<number, Transaction[]>();
     let current: GameState = createParkState(state.park.seed, {
       personality: state.park.neighbor.personality,
+      legacyStatisticsThroughSeq: state.park.legacyStatisticsThroughSeq,
       legacyEconomyThroughSeq: state.park.legacyEconomyThroughSeq,
     });
     for (const { action, day } of state.actionLog) {
@@ -176,7 +178,7 @@ export function Bill({
           </dd>
         </div>
         <div>
-          <dt>安全合规 · 温控错放 / FIFO 提醒 / 月台滞留</dt>
+          <dt>安全合规 · 温控错放 / FEFO/FIFO 违规 SKU / 月台滞留</dt>
           <dd>
             {l.temperatureViolations} 次 / {s.fifoViolations} 次 / {l.stagingBatches} 批
           </dd>
@@ -196,9 +198,11 @@ export function Bill({
   );
 }
 export function Report({ report: r }: { report: PerformanceReport }) {
+  const worth = reportNetWorth(r);
+  const compliance = r.tripCompliance;
   const labels = {
     profitability: '净资产盈利 35%',
-    service: '履约服务 20%',
+    service: '按期订单履约率 20%',
     efficiency: '储位效率 15%',
     inventory: '库存养护 15%',
     coordination: '运力协同 15%',
@@ -218,12 +222,27 @@ export function Report({ report: r }: { report: PerformanceReport }) {
         ))}
       </div>
       <p>
-        期初 {money(r.openingNetWorth)} · 期末 {money(r.closingNetWorth)} · 净资产收益率{' '}
-        {r.netWorthReturn === null ? '—' : percent(r.netWorthReturn)}
+        期初 {money(r.openingNetWorth)} · 期末 {money(r.closingNetWorth)} · 净资产
+        {worth.change < 0 ? '减少' : '增加'} {money(Math.abs(worth.change))}
+        {worth.relativeChange !== null && <> · 相对期初 {percent(worth.relativeChange)}</>}
       </p>
       <p>
-        同 Seed 基准 AI {money(r.baselineNetWorth)} · 玩家 / 基准{' '}
-        {r.relativeToBaseline === null ? '—' : percent(r.relativeToBaseline)}
+        同 Seed 基准 AI {money(r.baselineNetWorth)} · 比基准
+        {worth.baselineDifference < 0 ? '少' : '多'} {money(Math.abs(worth.baselineDifference))}
+        {worth.baselineRatio !== null && <> · 玩家 / 基准 {percent(worth.baselineRatio)}</>}
+      </p>
+      <p>
+        按趟 FEFO/FIFO 合规率：
+        {!compliance ? (
+          '旧报告未记录'
+        ) : (
+          <>
+            {' '}
+            {compliance.rate === null ? '无样本' : percent(compliance.rate)} · 违规{' '}
+            {compliance.violatingTrips} / {compliance.trips} 趟 · 覆盖 {compliance.coveredDays} /{' '}
+            {r.throughDay - r.fromDay + 1} 天
+          </>
+        )}
       </p>
     </section>
   );
