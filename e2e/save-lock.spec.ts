@@ -4,7 +4,7 @@ import type { SaveFileV2 } from '../apps/web/src/persistence/parkStorageAdapter'
 const button = (page: Page, name: string | RegExp) =>
   page.getByRole('button', { name, exact: typeof name === 'string' });
 const save = (page: Page): Promise<SaveFileV2> =>
-  page.evaluate(() => JSON.parse(localStorage.getItem('storage.park.v2')!));
+  page.evaluate(() => JSON.parse(localStorage.getItem('storage.park.v2.locked')!));
 const commands = async (page: Page) =>
   (await save(page)).state.actionLog.map(({ action }) => action.type);
 
@@ -154,9 +154,11 @@ test('接管时发现最新存档损坏，停在恢复页并保留原始内容',
   await reader.goto('/');
   await expectReadOnly(reader);
   await writer.close();
-  await reader.evaluate(() => localStorage.setItem('storage.park.v2', '{broken'));
+  await reader.evaluate(() => localStorage.setItem('storage.park.v2.locked', '{broken'));
   await button(reader, '尝试接管经营').click();
   await expect(reader.getByRole('heading', { name: '存档读取失败' })).toBeVisible();
   await expect(button(reader, '本页经营')).toHaveCount(0);
-  expect(await reader.evaluate(() => localStorage.getItem('storage.park.v2'))).toBe('{broken');
+  expect(await reader.evaluate(() => localStorage.getItem('storage.park.v2.locked'))).toBe(
+    '{broken',
+  );
 });

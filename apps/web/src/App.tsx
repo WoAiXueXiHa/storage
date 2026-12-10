@@ -150,9 +150,27 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
 
 export function App() {
   const { access, attempt, retry } = useParkSaveLock();
+  const [unsaved, setUnsaved] = useState<SaveFileV2 | null>(null);
+  useEffect(() => {
+    if (!unsaved) return;
+    function warnBeforeLeaving(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, [unsaved]);
   if (access.mode === 'checking') return <main className="recovery">正在检查存档写入权…</main>;
   // A grant always mounts a new session and validates the persisted file before enabling play.
-  return <ParkSession key={`${attempt}-${access.mode}`} access={access} retry={retry} />;
+  return (
+    <ParkSession
+      key={`${attempt}-${access.mode}`}
+      access={access}
+      retry={retry}
+      unsaved={unsaved}
+      setUnsaved={setUnsaved}
+    />
+  );
 }
 
 function ReaderLedger({ state }: { state: ParkGame }) {
@@ -178,7 +196,17 @@ function ReaderLedger({ state }: { state: ParkGame }) {
   );
 }
 
-function ParkSession({ access, retry }: { access: ParkSaveAccess; retry: () => void }) {
+function ParkSession({
+  access,
+  retry,
+  unsaved,
+  setUnsaved,
+}: {
+  access: ParkSaveAccess;
+  retry: () => void;
+  unsaved: SaveFileV2 | null;
+  setUnsaved: (file: SaveFileV2 | null) => void;
+}) {
   const writer = access.mode === 'writer' ? access.writer : null;
   const [viewLedger, setViewLedger] = useState(false);
   const [file, setFile] = useState<SaveFileV2 | null>(null);
@@ -192,7 +220,7 @@ function ParkSession({ access, retry }: { access: ParkSaveAccess; retry: () => v
   function reload() {
     try {
       setLegacyV1(parkReader.detectLegacyV1());
-      setFile(parkReader.load());
+      setFile(writer ? writer.storage.loadForWriter() : parkReader.load());
       setProblem('');
     } catch (err) {
       setFile(null);
@@ -204,6 +232,7 @@ function ParkSession({ access, retry }: { access: ParkSaveAccess; retry: () => v
   useEffect(reload, []);
 
   function replace(f: SaveFileV2) {
+    setUnsaved(null);
     setFile(f);
     setSession((n) => n + 1);
     setProblem('');
@@ -290,12 +319,35 @@ function ParkSession({ access, retry }: { access: ParkSaveAccess; retry: () => v
         <h1>禾仓物流园 · 只读查看</h1>
         <p role="status">{access.reason}</p>
         <p>本页显示最近读取的存档。可刷新查看最新进度。</p>
+        {unsaved && (
+          <section aria-label="未保存进度">
+            <p role="alert">
+              第 {unsaved.state.day} 天的 {unsaved.state.version}{' '}
+              条命令仅保留在本页内存中。请先导出备份，再继续接管。
+            </p>
+            <button
+              type="button"
+              onClick={() => downloadJson('禾仓-未保存进度.json', parkReader.exportJson(unsaved))}
+            >
+              导出未保存进度
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm('放弃本页未保存的进度？已导出的 JSON 可在取得写入权后导入。'))
+                  setUnsaved(null);
+              }}
+            >
+              放弃未保存进度
+            </button>
+          </section>
+        )}
         <div className="form-line">
           <button type="button" onClick={reload}>
             刷新存档
           </button>
           {access.canRetry && (
-            <button type="button" onClick={retry}>
+            <button type="button" disabled={!!unsaved} onClick={retry}>
               尝试接管经营
             </button>
           )}
@@ -355,8 +407,10 @@ function ParkSession({ access, retry }: { access: ParkSaveAccess; retry: () => v
         setFile(next);
         try {
           access.writer.storage.save(next);
+          setUnsaved(null);
           setIssue('');
         } catch (err) {
+          setUnsaved(next);
           setIssue('自动存档失败 · ' + message(err) + '。可在办公桌导出当前进度。');
         }
       }}

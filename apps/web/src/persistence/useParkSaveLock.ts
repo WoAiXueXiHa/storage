@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { ParkStorageAdapter } from './parkStorageAdapter';
 
 // Readers have no mutation methods. Each writer gets its own revocable storage port.
@@ -6,7 +6,7 @@ export const parkReader: Pick<ParkStorageAdapter, 'detectLegacyV1' | 'load' | 'e
   new ParkStorageAdapter();
 
 interface ParkWriter {
-  storage: Pick<ParkStorageAdapter, 'save' | 'importJson'>;
+  storage: Pick<ParkStorageAdapter, 'save' | 'importJson' | 'loadForWriter'>;
   isCurrent: () => boolean;
   release: () => void;
 }
@@ -17,6 +17,7 @@ export type ParkSaveAccess =
 export function useParkSaveLock() {
   const [access, setAccess] = useState<ParkSaveAccess | { mode: 'checking' }>({ mode: 'checking' });
   const [attempt, setAttempt] = useState(0);
+  const lastRequest = useRef(Promise.resolve());
 
   useLayoutEffect(() => {
     let active = true;
@@ -79,8 +80,9 @@ export function useParkSaveLock() {
       }
     }
 
-    // StrictMode can dispose the first effect before this turn ends. Don't issue its request.
-    queueMicrotask(() => void acquire());
+    // StrictMode may start the second setup before the browser releases the first request.
+    // Wait for our own revoked grant to finish, never queue behind another tab.
+    lastRequest.current = lastRequest.current.then(acquire);
     // pagehide also covers the back/forward cache, where React stays mounted.
     window.addEventListener('pagehide', release);
     return () => {
