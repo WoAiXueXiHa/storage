@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import {
   createParkState,
   dispatchAction,
+  orderRevenue,
   reportNetWorth,
   SKUS,
   type GameState,
@@ -82,6 +83,17 @@ export function transactionRows(
         channel: event.orderId.startsWith('rush-') ? '急单' : '老单',
         detail: event.orderId + ' · 收入 ' + money(event.revenue),
       });
+    if (event.type === 'BATCH_ORDERS_FULFILLED') {
+      const state = result.nextState;
+      const contracts = state.warehouses[state.activeWarehouseId]!.orders;
+      for (const id of event.orderIds) {
+        const order = contracts.find((o) => o.id === id)!;
+        rows.push({
+          channel: id.startsWith('rush-') ? '急单' : '老单',
+          detail: `${id} · 波次 #${state.version} · 收入 ${money(orderRevenue(order))}`,
+        });
+      }
+    }
     if (event.type === 'MARKET_SALE')
       rows.push({ channel: '自由市场', detail: '买方自提 · 收入 ' + money(event.revenue) });
   }
@@ -97,6 +109,7 @@ export function useTransactions(state: ParkGame) {
     const days = new Map<number, Transaction[]>();
     let current: GameState = createParkState(state.park.seed, {
       personality: state.park.neighbor.personality,
+      legacyPurchasePricingThroughSeq: state.park.legacyPurchasePricingThroughSeq,
       legacyStatisticsThroughSeq: state.park.legacyStatisticsThroughSeq,
       legacyEconomyThroughSeq: state.park.legacyEconomyThroughSeq,
     });
