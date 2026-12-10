@@ -197,6 +197,37 @@ describe('双季评估与基准重放', () => {
     expect(ledgers['rival-b']).toHaveLength(42);
     expect(state.warehouses['rival-b']!.summaries).toHaveLength(42);
   });
+  it.each([
+    [0, 4, 22], // 次日白天截止，基准只需复现第一天的旧价打烊。
+    [2, 7, 24], // 次日晚间保存两笔，基准同晚也按旧价订两笔。
+    [8, 13, 26], // 玩家已订八笔，基准只需订四笔。B 的打烊仍按新价。
+  ])(
+    '第 14 天按玩家分界所在营业日重建基准：次日晚间 %i 笔旧单',
+    (orders, playerCutoff, baselineCutoff) => {
+      const options = { legacyPurchasePricingThroughSeq: playerCutoff };
+      let state: ReturnType<typeof step> = createParkState(3, options);
+      for (let day = 1; day <= 14; day++) {
+        state = step(step(state, pass), settle);
+        if (day === 2) {
+          for (let i = 0; i < orders; i++)
+            state = step(state, { type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 1 } });
+        }
+        state = step(state, sleep);
+      }
+      // 基准第 1 天 14 条命令。第 2 天 seq 22 结账，23~26 订货，27 打烊。
+      const baseline = runBaselineAgent(3, { legacyPurchasePricingThroughSeq: baselineCutoff }, 14);
+      expect(baseline.actionLog.slice(21, 27).map((e) => e.action.type)).toEqual([
+        'SETTLE_EVENING',
+        ...Array(4).fill('BUY_STANDARD'),
+        'SLEEP_NEXT_DAY',
+      ]);
+      expect(state.park!.reports[0]).toMatchObject({
+        fromDay: 1,
+        throughDay: 14,
+        baselineNetWorth: baseline.park!.ledgers.player[13]!.netWorth,
+      });
+    },
+  );
   it('同 Seed 28 天的完整命令流可重放，两个仓、记忆、快照与评分逐项一致', () => {
     const options = { personality: 'opportunistic' } as const;
     const state = runBaselineAgent(23, options);

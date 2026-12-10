@@ -1,4 +1,5 @@
 import { SKUS } from '../../config/skus.js';
+import { purchaseQuote } from '../market.js';
 import { activeWarehouse, failure, positiveQuantity, warehouseResult } from '../state.js';
 import type {
   ActionResult,
@@ -28,9 +29,8 @@ export function purchase(
   const { skuId, quantity } = action.payload;
   if (!positiveQuantity(quantity)) return failure('ERR_INVALID_QUANTITY', '采购数量必须为正整数');
   if (!Object.hasOwn(SKUS, skuId)) return failure('ERR_SKU_NOT_FOUND', '商品不存在');
-  const quote = state.market[skuId];
   const spot = action.type === 'BUY_SPOT';
-  const unitCost = spot ? quote.spotPrice : quote.purchasePrice;
+  const { unitCost } = purchaseQuote(state, skuId, action.type);
   const cost = unitCost * quantity;
   if (cost > warehouse.cash) return failure('ERR_INSUFFICIENT_CASH', '现金不足以支付采购款');
   const order: PurchaseOrder = {

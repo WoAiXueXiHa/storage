@@ -19,7 +19,8 @@ export interface SaveFileV2 {
 
 export type LegacyV1Snapshot =
   { valid: true; file: SaveFile; json: string } | { valid: false; raw: string; error: string };
-const key = 'storage.park.v2';
+const oldKey = 'storage.park.v2';
+const key = 'storage.park.v2.locked';
 function invalid(path: string): never {
   throw new Error('存档结构无效（' + path + '）');
 }
@@ -153,7 +154,14 @@ function parseFile(raw: string): SaveFileV2 {
     : park.legacyStatisticsThroughSeq;
   if (!uint(statisticsThrough) || Number(statisticsThrough) > state.actionLog.length)
     invalid('park.legacyStatisticsThroughSeq');
+  const legacyPricing = !Object.hasOwn(park, 'legacyPurchasePricingThroughSeq');
+  const pricingThrough = legacyPricing
+    ? state.actionLog.length
+    : park.legacyPurchasePricingThroughSeq;
+  if (!uint(pricingThrough) || Number(pricingThrough) > state.actionLog.length)
+    invalid('park.legacyPurchasePricingThroughSeq');
   let replayed: GameState = createParkState(seed, {
+    legacyPurchasePricingThroughSeq: pricingThrough as number,
     legacyStatisticsThroughSeq: statisticsThrough as number,
     legacyEconomyThroughSeq: legacyThrough as number,
     personality: personality as NeighborPersonality,
@@ -187,6 +195,7 @@ function parseFile(raw: string): SaveFileV2 {
     invalid('park.upgrades');
   const originalPark: Partial<ParkState> = { ...replayed.park! };
   if (legacySnapshot) delete originalPark.legacyEconomyThroughSeq;
+  if (legacyPricing) delete originalPark.legacyPurchasePricingThroughSeq;
   if (legacyStatistics) delete originalPark.legacyStatisticsThroughSeq;
   verifySnapshot(
     file,
@@ -214,14 +223,28 @@ export class ParkStorageAdapter {
     }
   }
   load(): SaveFileV2 | null {
-    const raw = this.getStorage().getItem(key);
+    const storage = this.getStorage();
+    const raw = storage.getItem(key) ?? storage.getItem(oldKey);
     return raw === null ? null : parseFile(raw);
+  }
+  // Only a lock holder may promote the old key. Older open pages can keep using it safely.
+  loadForWriter(): SaveFileV2 | null {
+    const storage = this.getStorage();
+    const current = storage.getItem(key);
+    if (current !== null) return parseFile(current);
+    const legacy = storage.getItem(oldKey);
+    if (legacy === null) return null;
+    const file = parseFile(legacy);
+    storage.setItem(key, JSON.stringify(file));
+    return file;
   }
   save(file: SaveFileV2) {
     this.getStorage().setItem(key, JSON.stringify(file));
   }
   clear() {
-    this.getStorage().removeItem(key);
+    const storage = this.getStorage();
+    storage.removeItem(oldKey);
+    storage.removeItem(key);
   }
   exportJson(file: SaveFileV2) {
     return JSON.stringify(file, null, 2);

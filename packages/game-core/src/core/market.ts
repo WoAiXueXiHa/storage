@@ -8,6 +8,7 @@ import type {
   InventoryBatch,
   MarketQuote,
   OrderItem,
+  PurchaseAction,
   SkuId,
 } from './types.js';
 
@@ -43,6 +44,17 @@ export function dailySpend(activity: DailyActivity): number {
 
 function trend(change: number): MarketQuote['trend'] {
   return change > 0 ? 'up' : change < 0 ? 'down' : 'flat';
+}
+
+// 报即将执行的采购命令的单价。预读园区行情不推进任何游标，并保留旧档已记账的价格。
+export function purchaseQuote(state: GameState, skuId: SkuId, mode: PurchaseAction['type']) {
+  const { day, park, market } = state;
+  if (mode === 'BUY_SPOT') return { unitCost: market[skuId].spotPrice, priceDay: day };
+  if (park?.phase === 'evening' && state.version >= park.legacyPurchasePricingThroughSeq) {
+    const tomorrow = samplePrices(park.marketRngState).prices;
+    return { unitCost: tomorrow[skuId].purchasePrice, priceDay: day + 1 };
+  }
+  return { unitCost: market[skuId].purchasePrice, priceDay: day };
 }
 
 export function marketSaleTrends({

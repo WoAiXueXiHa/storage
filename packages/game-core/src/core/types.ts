@@ -124,6 +124,7 @@ export type VentilationMode = 'ventilate' | 'seal';
 export interface ParkOptions {
   legacyStatisticsThroughSeq?: number;
   legacyEconomyThroughSeq?: number;
+  legacyPurchasePricingThroughSeq?: number;
   personality?: NeighborPersonality;
 }
 export interface RushOrder {
@@ -247,6 +248,7 @@ export interface PerformanceReport {
 export interface ParkState {
   legacyStatisticsThroughSeq: number;
   legacyEconomyThroughSeq: number;
+  legacyPurchasePricingThroughSeq: number;
   upgrades: Record<ParkWarehouseId, FacilityUpgradeId[]>;
   seed: number;
   phase: DayPhase;

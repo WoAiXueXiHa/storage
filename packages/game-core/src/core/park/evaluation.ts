@@ -1,9 +1,9 @@
 import { PARK_ECONOMY as E } from '../../config/park.js';
-import { SKUS } from '../../config/skus.js';
+import { SKUS, SKU_IDS } from '../../config/skus.js';
 import { applyCommand, createParkState, dispatchAction } from '../engine.js';
 import { orderRevenue, remainingValueFactor } from '../market.js';
 import { fifoPicksForItems } from '../rules/outbound.js';
-import { planReplenishment, planOrderDispatch } from './neighbor.js';
+import { replenishmentQuantity, planOrderDispatch } from './neighbor.js';
 import type {
   ActionResult,
   CustomerOrder,
@@ -44,18 +44,44 @@ export function calculateNetWorth(warehouse: WarehouseState) {
 }
 type Apply = (state: GameState, action: GameAction) => ActionResult;
 type Input<T = GameAction> = T extends GameAction ? Omit<T, 'actionId'> : never;
+// 玩家和基准的命令数不同：用已打烊的天数和分界当晚已订的笔数定位同一进度。
+// B 仓备货属于打烊命令，即使分界当晚 A 的所有订货均为旧价，B 仍可采用新价。
+function purchasePricingHistory(state: GameState) {
+  const cutoff = state.park!.legacyPurchasePricingThroughSeq;
+  let closedDays = 0,
+    eveningOrders = 0,
+    evening = false;
+  for (const { seq, day, action } of state.actionLog) {
+    if (seq > cutoff) break;
+    if (action.type === 'SETTLE_EVENING') evening = true;
+    if (evening && action.type === 'BUY_STANDARD') eveningOrders++;
+    if (action.type === 'SLEEP_NEXT_DAY') {
+      closedDays = day;
+      eveningOrders = 0;
+      evening = false;
+    }
+  }
+  return { closedDays, eveningOrders };
+}
 function simulateBaseline(
   seed: number,
   options: ParkOptions,
   days: number,
   apply: Apply,
   legacyDays = 0,
+  pricingHistory?: ReturnType<typeof purchasePricingHistory>,
 ) {
   let state: GameState = createParkState(seed, options);
   function act(input: Input) {
     const result = apply(state, { ...input, actionId: `baseline-${state.version + 1}` });
     if (!result.ok) throw new Error(result.error.message);
     state = result.nextState;
+  }
+  function priceNextCommandsAtLegacyRate(count: number) {
+    state = {
+      ...state,
+      park: { ...state.park!, legacyPurchasePricingThroughSeq: state.version + count },
+    };
   }
   for (let i = 0; i < days; i++) {
     const mode = suggestedVentilation(state.park!, 'player');
@@ -96,8 +122,19 @@ function simulateBaseline(
       };
     }
     act({ type: 'SETTLE_EVENING', payload: {} });
-    for (const { skuId, quantity } of planReplenishment(state, 'player'))
-      act({ type: 'BUY_STANDARD', payload: { skuId, quantity } });
+    const legacySleep = pricingHistory !== undefined && i < pricingHistory.closedDays;
+    const legacyOrders = legacySleep
+      ? SKU_IDS.length
+      : i === pricingHistory?.closedDays
+        ? pricingHistory.eveningOrders
+        : 0;
+    if (legacyOrders) priceNextCommandsAtLegacyRate(legacyOrders);
+    for (const skuId of SKU_IDS) {
+      const quantity = replenishmentQuantity(state, skuId);
+      if (quantity) act({ type: 'BUY_STANDARD', payload: { skuId, quantity } });
+    }
+    // 即使基准本晚实际订货笔数较少，B 的全部采购仍按玩家同一晚的打烊分界计价。
+    if (legacyOrders) priceNextCommandsAtLegacyRate(legacySleep ? 1 : 0);
     act({ type: 'SLEEP_NEXT_DAY', payload: {} });
   }
   return state;
@@ -153,6 +190,7 @@ export function evaluatePerformance(state: GameState): PerformanceReport {
     last.day,
     applyCommand,
     park.ledgers.player.filter((d) => d.storageFees === undefined).length,
+    purchasePricingHistory(state),
   );
   const baselineNetWorth = baseline.park!.ledgers.player.at(-1)!.netWorth;
   const sum = (read: (d: typeof last) => number) => days.reduce((n, d) => n + read(d), 0);

@@ -6,6 +6,7 @@ import {
   orderRevenue,
   calculateOrderWorkload,
   marketSaleTrends,
+  purchaseQuote,
   type CustomerOrder,
   type SkuId,
 } from '@storage/game-core';
@@ -63,15 +64,16 @@ export function MarketBoard({ state }: { state: ParkGame }) {
   return (
     <div className="market-board">
       {SKU_IDS.map((id) => {
-        const q = state.market[id];
+        const q = state.market[id],
+          standard = purchaseQuote(state, id, 'BUY_STANDARD');
         return (
           <article className="quote" key={id}>
             <img src={art('sku-' + id)} alt="" />
             <h3>{SKUS[id].name}</h3>
             <div>
-              进价{' '}
+              {standard.priceDay === state.day ? '今日进价' : '明日进价'}{' '}
               <b>
-                {money(q.purchasePrice)} {trends[q.trend]}
+                {money(standard.unitCost)} {trends[q.trend]}
               </b>
             </div>
             <div>
@@ -101,7 +103,7 @@ export function Procurement({ state, act, spot = false }: StationProps & { spot?
       <div className="market-board">
         {SKU_IDS.map((id) => {
           const sku = SKUS[id],
-            q = state.market[id];
+            quote = purchaseQuote(state, id, spot ? 'BUY_SPOT' : 'BUY_STANDARD');
           return (
             <button
               key={id}
@@ -112,8 +114,8 @@ export function Procurement({ state, act, spot = false }: StationProps & { spot?
               <img src={art('sku-' + id)} alt="" />
               <strong>{sku.name}</strong>
               <span>
-                {spot ? '应急现货' : '今日进价'} {money(spot ? q.spotPrice : q.purchasePrice)}{' '}
-                {!spot && trends[q.trend]}
+                {spot ? '应急现货' : quote.priceDay === state.day ? '今日进价' : '明日进价'}{' '}
+                {money(quote.unitCost)} {!spot && trends[state.market[id].trend]}
               </span>
               <small>{spot ? '现买即到月台' : sku.leadTimeDays + ' 天到货'}</small>
             </button>

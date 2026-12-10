@@ -1,6 +1,6 @@
 import { PARK_ECONOMY as E, NEIGHBOR_PERSONALITIES } from '../../config/park.js';
 import { SKU_IDS, SKUS } from '../../config/skus.js';
-import { orderRevenue } from '../market.js';
+import { orderRevenue, purchaseQuote } from '../market.js';
 import { purchase } from '../rules/purchase.js';
 import { calculateSingleWaySteps, calculateTripSteps } from '../pathing.js';
 import { previewOutbound, shipPicks } from '../rules/outbound.js';
@@ -509,35 +509,32 @@ export function operateNeighbor(state: GameState): GameState {
   }
   return { ...b, activeWarehouseId: state.activeWarehouseId };
 }
-export function planReplenishment(state: GameState, owner: ParkWarehouseId) {
-  const w = state.warehouses[owner]!;
-  // 留出下一班固定开支与一台应急外租车的钱。
-  let budget = w.cash - E.publicRentalFee - E.ownedForklifts * E.forkliftWorkFee;
-  const orders: { skuId: SkuId; quantity: number }[] = [];
-  for (const skuId of SKU_IDS) {
-    const sku = SKUS[skuId],
-      quote = state.market[skuId];
-    const pipeline = w.inTransit.reduce((s, p) => s + (p.skuId === skuId ? p.quantity : 0), 0);
-    const target =
-      Math.ceil(sku.slotCapacity * (quote.trend === 'up' ? 0.8 : 0.55)) + sku.leadTimeDays - 1;
-    const quantity = Math.min(
-      target - stock(w, skuId) - pipeline,
-      Math.floor(budget / quote.purchasePrice),
-    );
-    if (quantity > 0) {
-      orders.push({ skuId, quantity });
-      budget -= quantity * quote.purchasePrice;
-    }
-  }
-  return orders;
+export function replenishmentQuantity(state: GameState, skuId: SkuId) {
+  const w = state.warehouses[state.activeWarehouseId]!;
+  // 每笔下单后再用实际余款规划下一种商品，预留固定开支与一台应急外租车的钱。
+  const budget = w.cash - E.publicRentalFee - E.ownedForklifts * E.forkliftWorkFee;
+  const { unitCost } = purchaseQuote(state, skuId, 'BUY_STANDARD');
+  const sku = SKUS[skuId];
+  const pipeline = w.inTransit.reduce((s, p) => s + (p.skuId === skuId ? p.quantity : 0), 0);
+  const target =
+    Math.ceil(sku.slotCapacity * (state.market[skuId].trend === 'up' ? 0.8 : 0.55)) +
+    sku.leadTimeDays -
+    1;
+  return Math.max(0, Math.min(target - stock(w, skuId) - pipeline, Math.floor(budget / unitCost)));
 }
 export function restockNeighbor(state: GameState): GameState {
   let next = { ...state, activeWarehouseId: rival };
-  for (const payload of planReplenishment(state, rival)) {
-    const id = `purchase-rival-b-${state.day}-${payload.skuId}`;
-    const order = purchase(next, { type: 'BUY_STANDARD', actionId: id, payload }, id);
+  for (const skuId of SKU_IDS) {
+    const quantity = replenishmentQuantity(next, skuId);
+    if (!quantity) continue;
+    const id = `purchase-rival-b-${state.day}-${skuId}`;
+    const order = purchase(
+      next,
+      { type: 'BUY_STANDARD', actionId: id, payload: { skuId, quantity } },
+      id,
+    );
     if (!order.ok) throw new Error(order.error.message);
-    const cost = payload.quantity * state.market[payload.skuId].purchasePrice;
+    const cost = next.warehouses[rival]!.cash - order.nextState.warehouses[rival]!.cash;
     next = recordActivity(order.nextState, rival, { eveningPurchaseSpend: cost });
   }
   return { ...next, activeWarehouseId: state.activeWarehouseId };

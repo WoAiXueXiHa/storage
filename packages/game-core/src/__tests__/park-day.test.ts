@@ -9,7 +9,9 @@ import {
   dispatchAction,
   orderRevenue,
   previewOutbound,
+  purchaseQuote,
   replayParkActions,
+  SKU_IDS,
 } from '../index.js';
 import type { GameAction, SkuId } from '../index.js';
 import { command, freezeDeep, player, rejected, step } from './helpers.js';
@@ -220,12 +222,12 @@ describe('四阶段闸门与收货', () => {
     expect(s.park!.phase).toBe('evening');
     rejected(s, settle, 'ERR_WRONG_PHASE');
     rejected(s, quick, 'ERR_WRONG_PHASE');
-    const cost = s.market.drink.purchasePrice,
-      before = player(s).cash;
+    const before = player(s).cash;
     s = step(s, { type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 3 } });
+    expect(player(s).inTransit.map((p) => p.unitCost)).toEqual([11, 11, 10]);
     expect(s.park!.ledgers.player[0]).toMatchObject({
-      eveningPurchaseSpend: 3 * cost,
-      summary: { closingCash: before - 3 * cost, purchaseSpend: 6 * cost },
+      eveningPurchaseSpend: 30,
+      summary: { closingCash: before - 30, purchaseSpend: 3 * 11 + 3 * 10 },
     });
     s = step(s, sleep);
     expect(s.park!.phase).toBe('morning');
@@ -328,18 +330,27 @@ describe('四阶段闸门与收货', () => {
     freezeDeep(missingWarehouse);
     rejected(missingWarehouse, sleep, 'ERR_WRONG_PHASE');
   });
-  it('正常结账并晚间订货后打烊，次晨结转双仓期初净资产并到货入月台', () => {
+  it('Seed 3 晚间按次晨价订三件饮料，30 元同时记入现金、在途成本和次晨到货', () => {
     const settled = step(step(createParkState(3), pass), settle);
-    const quote = settled.market.drink.purchasePrice;
+    expect(player(settled).cash).toBe(1730);
     const evening = step(settled, {
       type: 'BUY_STANDARD',
-      payload: { skuId: 'drink', quantity: 5 },
+      payload: { skuId: 'drink', quantity: 3 },
+    });
+    expect(player(evening).cash).toBe(1700);
+    expect(player(evening).inTransit[0]).toMatchObject({
+      unitCost: 10,
+      quantity: 3,
+      arrivalDay: 2,
+    });
+    expect(evening.park!.ledgers.player[0]).toMatchObject({
+      eveningPurchaseSpend: 30,
+      summary: { closingCash: 1700, purchaseSpend: 30 },
     });
     const playerClosingNw = evening.park!.ledgers.player.at(-1)!.netWorth;
     expect(playerClosingNw).toBe(calculateNetWorth(player(evening)));
     expect(playerClosingNw).toBe(
-      player(evening).cash +
-        Math.round((10 * 10 + 4 * 60) * 0.85 + 6 * 18 * 0.3 + 5 * quote * 0.95),
+      1700 + Math.round((10 * 10 + 4 * 60) * 0.85 + 6 * 18 * 0.3 + 30 * 0.95),
     );
     const morning = step(evening, sleep);
     expect(morning.day).toBe(2);
@@ -348,7 +359,82 @@ describe('四阶段闸门与收货', () => {
       player: playerClosingNw,
       'rival-b': morning.park!.ledgers['rival-b'].at(-1)!.netWorth,
     });
-    expect(player(morning).staging.some((b) => b.skuId === 'drink' && b.quantity === 5)).toBe(true);
+    expect(player(morning).staging).toContainEqual(
+      expect.objectContaining({ skuId: 'drink', quantity: 3, unitCost: 10 }),
+    );
+  });
+  it('只读报价覆盖全品项，与次晨实际行情相符；余额不足按该报价原子拒绝', () => {
+    const evening = step(step(createParkState(3), pass), settle);
+    player(evening).cash = 30;
+    freezeDeep(evening);
+    const morning = step(evening, sleep);
+    for (const skuId of SKU_IDS) {
+      expect(purchaseQuote(evening, skuId, 'BUY_STANDARD')).toEqual({
+        priceDay: 2,
+        unitCost: morning.market[skuId].purchasePrice,
+      });
+    }
+    const buy = { type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 3 } } as const;
+    expect(player(step(evening, buy)).cash).toBe(0); // 今日价 11 元，次晨价 10 元。
+    rejected(
+      evening,
+      { ...buy, payload: { ...buy.payload, quantity: 4 } },
+      'ERR_INSUFFICIENT_CASH',
+    );
+    const cherry = { type: 'BUY_STANDARD', payload: { skuId: 'cherry', quantity: 1 } } as const;
+    const cash42 = {
+      ...evening,
+      warehouses: { ...evening.warehouses, player: { ...player(evening), cash: 42 } },
+    };
+    expect(evening.market.cherry.purchasePrice).toBe(42);
+    expect(purchaseQuote(evening, 'cherry', 'BUY_STANDARD').unitCost).toBe(53);
+    rejected(cash42, cherry, 'ERR_INSUFFICIENT_CASH');
+  });
+  it('旧价分界可落在两笔晚间采购之间，继续游玩与整段重放一致', () => {
+    const options = { legacyPurchasePricingThroughSeq: 3 };
+    const evening = step(step(createParkState(3, options), pass), settle);
+    const buy = { type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 3 } } as const;
+    expect(purchaseQuote(evening, 'drink', buy.type)).toEqual({ unitCost: 11, priceDay: 1 });
+    const old = step(evening, buy);
+    expect(player(old).cash).toBe(1697);
+    expect(purchaseQuote(old, 'drink', buy.type)).toEqual({ unitCost: 10, priceDay: 2 });
+    const updated = step(old, buy);
+    expect(player(updated).inTransit.map((p) => p.unitCost)).toEqual([11, 10]);
+    expect(updated.park!.ledgers.player[0]).toMatchObject({
+      eveningPurchaseSpend: 63,
+      summary: { purchaseSpend: 63, closingCash: 1667 },
+    });
+    expect(
+      replayParkActions(
+        3,
+        options,
+        updated.actionLog.map((e) => e.action),
+      ),
+    ).toMatchObject({ ok: true, nextState: updated });
+  });
+  it.each([
+    [2, 2, 10], // 打烊是分界后的第一条命令。
+    [3, 1, 11], // 打烊本身仍在旧档分界内。
+  ])('B 仓打烊预算、扣款和实收按同一价格，分界 seq=%i', (cutoff, quantity, unitCost) => {
+    const evening = step(
+      step(createParkState(3, { legacyPurchasePricingThroughSeq: cutoff }), pass),
+      settle,
+    );
+    evening.warehouses['rival-b']!.cash = 220; // 预留 200 元，余下 20 元全部用于首选饮料。
+    const morning = step(evening, sleep);
+    const b = morning.warehouses['rival-b']!;
+    const spend = quantity * unitCost;
+    expect(b.cash).toBe(220 - spend);
+    expect(b.staging).toContainEqual(
+      expect.objectContaining({ skuId: 'drink', unitCost, quantity, receivedDay: 2 }),
+    );
+    expect(morning.park!.ledgers['rival-b'][0]).toMatchObject({
+      eveningPurchaseSpend: spend,
+      summary: {
+        closingCash: b.cash,
+        purchaseSpend: evening.warehouses['rival-b']!.dailyActivity.purchaseSpend + spend,
+      },
+    });
   });
 });
 describe('公告板暗标', () => {

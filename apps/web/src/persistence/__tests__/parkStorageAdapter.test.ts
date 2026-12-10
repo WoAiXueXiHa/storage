@@ -8,6 +8,7 @@ import {
 } from '@storage/game-core';
 import { ParkStorageAdapter, type SaveFileV2 } from '../parkStorageAdapter';
 import { LEGACY_V1_KEY, LocalStorageAdapter, type SaveFile } from '../storageAdapter';
+import oldPricingEvening from './fixtures/775ff8b-evening.json.save?raw';
 
 function setup() {
   const data = new Map<string, string>();
@@ -249,6 +250,32 @@ describe('双仓园区存档边界（ParkStorageAdapter）', () => {
     expect(adapter.load()).toBeNull();
   });
 
+  it('只有经营页会复制旧键，升级前未关闭的旧页无法覆盖已迁移存档', () => {
+    const { adapter, data } = setup();
+    const oldKey = 'storage.park.v2',
+      current = 'storage.park.v2.locked';
+    data.set(oldKey, oldPricingEvening);
+    expect(adapter.load()!.state.version).toBe(3);
+    expect(data.has(current)).toBe(false);
+    const migrated = adapter.loadForWriter()!;
+    expect(migrated.state.park.legacyPurchasePricingThroughSeq).toBe(3);
+    expect(data.get(oldKey)).toBe(oldPricingEvening);
+    expect(JSON.parse(data.get(current)!)).toEqual(migrated);
+    const r = dispatchAction(migrated.state, {
+      type: 'BUY_STANDARD',
+      actionId: 'new',
+      payload: { skuId: 'drink', quantity: 3 },
+    });
+    if (!r.ok) throw Error(r.error.message);
+    adapter.save({ ...migrated, state: r.nextState as SaveFileV2['state'] });
+    data.set(oldKey, oldPricingEvening);
+    expect(adapter.loadForWriter()!.state.version).toBe(4);
+    expect(adapter.load()!.state.warehouses.player!.cash).toBe(1667);
+    data.set(current, '{broken');
+    expect(() => adapter.loadForWriter()).toThrow('存档 JSON 语法错误');
+    expect(data.get(current)).toBe('{broken');
+  });
+
   it('迁移 M8 空设施清单，拒绝非法、重复或与流水不符的升级', () => {
     const { adapter, file } = setup();
     expect(
@@ -380,8 +407,9 @@ it.each(['morning', 'evening', 'season'])('efe7930 原版 %s 存档严格重放�
   const { adapter } = setup();
   const file = adapter.importJson(raw);
   let state = file.state;
-  const { legacyStatisticsThroughSeq, ...park } = state.park;
+  const { legacyStatisticsThroughSeq, legacyPurchasePricingThroughSeq, ...park } = state.park;
   expect({ ...state, park }).toStrictEqual(original.state);
+  expect(legacyPurchasePricingThroughSeq).toBe(state.actionLog.length);
   expect(legacyStatisticsThroughSeq).toBe(state.actionLog.length);
   function act(action: GameAction) {
     const r = dispatchAction(state, action);
@@ -395,6 +423,40 @@ it.each(['morning', 'evening', 'season'])('efe7930 原版 %s 存档严格重放�
   expect(state.park.ledgers.player.at(-1)!.violatingTrips).toBe(0);
   act({ actionId: 'complete-day', type: 'SLEEP_NEXT_DAY', payload: {} });
   expect(adapter.importJson(adapter.exportJson({ ...file, state })).state).toStrictEqual(state);
+});
+
+it('775ff8b 的晚间旧单保留 11 元，续订按次晨 10 元，跨季后仍能严格重放', () => {
+  const { adapter } = setup();
+  const file = adapter.importJson(oldPricingEvening);
+  let state = file.state;
+  expect(state.park.legacyPurchasePricingThroughSeq).toBe(3);
+  expect(state.warehouses.player!.cash).toBe(1697);
+  function act(action: GameAction) {
+    const r = dispatchAction(state, action);
+    if (!r.ok) throw Error(r.error.message);
+    state = r.nextState as SaveFileV2['state'];
+  }
+  act({ actionId: 'new-buy', type: 'BUY_STANDARD', payload: { skuId: 'drink', quantity: 3 } });
+  expect(state.warehouses.player!.inTransit.map((p) => p.unitCost)).toEqual([11, 10]);
+  expect(state.park.ledgers.player[0]).toMatchObject({
+    eveningPurchaseSpend: 63,
+    summary: { closingCash: 1667 },
+  });
+  for (let day = 1; day <= 14; day++) {
+    if (day > 1) {
+      act({ actionId: `pass-${day}`, type: 'SUBMIT_RUSH_BID', payload: { pass: true } });
+      act({ actionId: `close-${day}`, type: 'SETTLE_EVENING', payload: {} });
+    }
+    act({ actionId: `sleep-${day}`, type: 'SLEEP_NEXT_DAY', payload: {} });
+  }
+  expect(state.park.reports).toHaveLength(1);
+  const mixed = adapter.exportJson({ ...file, state });
+  expect(adapter.importJson(mixed).state).toStrictEqual(state);
+  for (const cutoff of [-1, 0, 2.5, state.version + 1]) {
+    const tampered = JSON.parse(mixed);
+    tampered.state.park.legacyPurchasePricingThroughSeq = cutoff;
+    expect(() => adapter.importJson(JSON.stringify(tampered))).toThrow('存档结构无效');
+  }
 });
 
 it('旧档在白天迁移不把当日未知违规趟数记为零；新旧窗口只统计完整新日', () => {

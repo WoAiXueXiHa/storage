@@ -71,6 +71,7 @@ export function initializePark(
     park: {
       legacyStatisticsThroughSeq: options.legacyStatisticsThroughSeq ?? 0,
       legacyEconomyThroughSeq: options.legacyEconomyThroughSeq ?? 0,
+      legacyPurchasePricingThroughSeq: options.legacyPurchasePricingThroughSeq ?? 0,
       seed,
       envRngState: forecast.envRngState,
       weather: 'sunny',

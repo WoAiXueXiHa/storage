@@ -4,7 +4,8 @@ test('课程开局：上架、暗标、发运、预览、订货并刷新续玩',
   await page.goto('/');
   const button = (name: string | RegExp) =>
     page.getByRole('button', { name, exact: typeof name === 'string' });
-  const save = () => page.evaluate(() => JSON.parse(localStorage.getItem('storage.park.v2')!));
+  const save = () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem('storage.park.v2.locked')!));
   await button(/指定 Seed/).click();
   await page.getByPlaceholder('留空随机').fill('1501946049');
   await button('确认开业').click();
@@ -31,7 +32,7 @@ test('课程开局：上架、暗标、发运、预览、订货并刷新续玩',
   expect(await save()).toEqual(before);
   await button('傍晚发车结账').click();
   await button('晚间订货').click();
-  await button(/巴氏鲜奶.*今日进价/).click();
+  await button(/巴氏鲜奶.*明日.*¥16/).click();
   const beforeLab = await save();
   await page.getByText('晚间课程实验台（只读）', { exact: true }).click();
   await page.getByText(/堆垛：哪项约束/).click();
@@ -48,7 +49,7 @@ test('课程开局：上架、暗标、发运、预览、订货并刷新续玩',
   const next = (await save()).state;
   expect(next.day).toBe(2);
   expect(next.actionLog).toHaveLength(9);
-  expect(next.warehouses.player.cash).toBe(2391);
+  expect(next.warehouses.player.cash).toBe(2406);
   expect(next.warehouses.player.staging).toEqual([
     expect.objectContaining({ skuId: 'milk', quantity: 3 }),
   ]);
