@@ -12,12 +12,14 @@ export function downloadJson(name: string, json: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 export function SaveControls({
+  writable,
   read,
   newGame,
   exportSave,
   exportLegacySave,
   firstStart = false,
 }: {
+  writable: boolean;
   firstStart?: boolean;
   read: (file: File) => void;
   newGame: (personality: NeighborPersonality, seed?: number) => void;
@@ -49,28 +51,32 @@ export function SaveControls({
             导出 v1 旧存档 JSON
           </button>
         )}
-        <label className="file-input">
-          导入 JSON 存档
-          <input
-            type="file"
-            accept=".json,application/json"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) read(file);
-              e.target.value = '';
-            }}
-          />
-        </label>
-        {firstStart && (
-          <button className="primary" onClick={() => newGame('reciprocal')}>
-            快速开局
-          </button>
+        {writable && (
+          <>
+            <label className="file-input">
+              导入 JSON 存档
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) read(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            {firstStart && (
+              <button className="primary" onClick={() => newGame('reciprocal')}>
+                快速开局
+              </button>
+            )}
+            <button onClick={() => setCreating(true)}>
+              {firstStart ? '指定 Seed 的课程实验' : '新开一局'}
+            </button>
+          </>
         )}
-        <button onClick={() => setCreating(true)}>
-          {firstStart ? '指定 Seed 的课程实验' : '新开一局'}
-        </button>
       </div>
-      {creating && (
+      {writable && creating && (
         <Dialog title="新开一局" close={() => setCreating(false)}>
           <p>
             {firstStart

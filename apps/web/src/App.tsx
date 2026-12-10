@@ -25,11 +25,9 @@ import {
   type SkuId,
   type SlotId,
 } from '@storage/game-core';
-import {
-  ParkStorageAdapter,
-  type LegacyV1Snapshot,
-  type SaveFileV2,
-} from './persistence/parkStorageAdapter';
+import type { LegacyV1Snapshot, SaveFileV2 } from './persistence/parkStorageAdapter';
+import { parkReader, useParkSaveLock, type ParkSaveAccess } from './persistence/useParkSaveLock';
+import { Bill, useTransactions } from './Ledger';
 import { ParkScene } from './scene/ParkScene';
 import {
   buildSlotPreviewRoute,
@@ -59,7 +57,6 @@ import { RentalMarketModal } from './stations/RentalMarketModal';
 import { BulletinModal } from './stations/BulletinModal';
 import { SaveControls, downloadJson } from './SaveControls';
 
-const storage = new ParkStorageAdapter();
 const weatherLabels = { sunny: '☀ 晴', cloudy: '☁ 云', rainy: '☂ 雨' };
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -152,6 +149,38 @@ function receipt(action: GameAction, r: Extract<ActionResult, { ok: true }>) {
 }
 
 export function App() {
+  const { access, attempt, retry } = useParkSaveLock();
+  if (access.mode === 'checking') return <main className="recovery">正在检查存档写入权…</main>;
+  // A grant always mounts a new session and validates the persisted file before enabling play.
+  return <ParkSession key={`${attempt}-${access.mode}`} access={access} retry={retry} />;
+}
+
+function ReaderLedger({ state }: { state: ParkGame }) {
+  const ledgers = state.park.ledgers.player;
+  const [day, setDay] = useState(ledgers.at(-1)?.day);
+  const rows = useTransactions(state);
+  const ledger = ledgers.find((item) => item.day === day);
+  if (!ledger) return <p>傍晚发车后可查看第一张流水账。</p>;
+  return (
+    <>
+      <label>
+        营业日{' '}
+        <select value={day} onChange={(e) => setDay(Number(e.target.value))}>
+          {ledgers.map((item) => (
+            <option key={item.day} value={item.day}>
+              第 {item.day} 天
+            </option>
+          ))}
+        </select>
+      </label>
+      <Bill ledger={ledger} transactions={rows.get(ledger.day)} />
+    </>
+  );
+}
+
+function ParkSession({ access, retry }: { access: ParkSaveAccess; retry: () => void }) {
+  const writer = access.mode === 'writer' ? access.writer : null;
+  const [viewLedger, setViewLedger] = useState(false);
   const [file, setFile] = useState<SaveFileV2 | null>(null);
   const [legacyV1, setLegacyV1] = useState<LegacyV1Snapshot | null>(null);
   const [problem, setProblem] = useState('');
@@ -160,27 +189,19 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [initialized, setInitialized] = useState(false);
 
-  function persist(f: SaveFileV2) {
+  function reload() {
     try {
-      storage.save(f);
-      setIssue('');
+      setLegacyV1(parkReader.detectLegacyV1());
+      setFile(parkReader.load());
+      setProblem('');
     } catch (err) {
-      setIssue('自动存档失败 · ' + message(err) + '。可在办公桌导出当前进度。');
-    }
-  }
-
-  useEffect(() => {
-    try {
-      const legacy = storage.detectLegacyV1();
-      setLegacyV1(legacy);
-      const saved = storage.load();
-      if (saved) setFile(saved);
-    } catch (err) {
+      setFile(null);
       setProblem(message(err));
     } finally {
       setInitialized(true);
     }
-  }, []);
+  }
+  useEffect(reload, []);
 
   function replace(f: SaveFileV2) {
     setFile(f);
@@ -190,20 +211,23 @@ export function App() {
   }
 
   async function read(source: File) {
+    if (!writer?.isCurrent()) return;
     setLoading(true);
     try {
-      replace(storage.importJson(await source.text()));
+      const raw = await source.text();
+      if (writer.isCurrent()) replace(writer.storage.importJson(raw));
     } catch (err) {
-      setProblem('导入失败 · ' + message(err));
+      if (writer.isCurrent()) setProblem('导入失败 · ' + message(err));
     } finally {
-      setLoading(false);
+      if (writer.isCurrent()) setLoading(false);
     }
   }
 
   function start(p: NeighborPersonality, seed?: number) {
+    if (!writer?.isCurrent()) return;
     const fresh = newFile(p, seed);
     try {
-      storage.save(fresh);
+      writer.storage.save(fresh);
       replace(fresh);
     } catch (err) {
       setProblem('新建存档失败 · ' + message(err));
@@ -221,28 +245,76 @@ export function App() {
     : undefined;
 
   const controls = (
-    <fieldset disabled={loading} className="save-controls">
-      {file && (
-        <p>
-          本局 Seed {file.seed} · B 仓对手 {personalities[file.state.park.neighbor.personality]} ·
-          第 {file.state.day} 天 · 已记录 {file.state.version} 条命令
-        </p>
+    <>
+      <fieldset disabled={loading} className="save-controls">
+        {file && (
+          <p>
+            本局 Seed {file.seed} · B 仓对手 {personalities[file.state.park.neighbor.personality]} ·
+            第 {file.state.day} 天 · 已记录 {file.state.version} 条命令
+          </p>
+        )}
+        <SaveControls
+          writable={!!writer}
+          read={read}
+          newGame={start}
+          firstStart={!file && !legacyV1 && !problem}
+          exportSave={
+            file
+              ? () =>
+                  downloadJson('禾仓-第' + file.state.day + '天.json', parkReader.exportJson(file))
+              : undefined
+          }
+          exportLegacySave={exportLegacySave}
+        />
+        {problem && <p role="alert">{problem}</p>}
+        {loading && <p>正在读取存档…</p>}
+      </fieldset>
+      {writer && (
+        <button
+          type="button"
+          onClick={() => {
+            if (!issue || window.confirm('当前进度未能保存。建议先导出 JSON，仍要释放写入权吗？'))
+              writer.release();
+          }}
+        >
+          释放写入权
+        </button>
       )}
-      <SaveControls
-        read={read}
-        newGame={start}
-        firstStart={!file && !legacyV1 && !problem}
-        exportSave={
-          file
-            ? () => downloadJson('禾仓-第' + file.state.day + '天.json', storage.exportJson(file))
-            : undefined
-        }
-        exportLegacySave={exportLegacySave}
-      />
-      {problem && <p role="alert">{problem}</p>}
-      {loading && <p>正在读取存档…</p>}
-    </fieldset>
+    </>
   );
+
+  if (!initialized) return <main className="recovery">正在读取园区…</main>;
+  if (access.mode === 'reader') {
+    return (
+      <main className="recovery">
+        <h1>禾仓物流园 · 只读查看</h1>
+        <p role="status">{access.reason}</p>
+        <p>本页显示最近读取的存档。可刷新查看最新进度。</p>
+        <div className="form-line">
+          <button type="button" onClick={reload}>
+            刷新存档
+          </button>
+          {access.canRetry && (
+            <button type="button" onClick={retry}>
+              尝试接管经营
+            </button>
+          )}
+          {file && (
+            <button type="button" onClick={() => setViewLedger(true)}>
+              查看账簿
+            </button>
+          )}
+        </div>
+        {!file && !problem && <p>尚无园区存档。</p>}
+        {controls}
+        {viewLedger && file && (
+          <Dialog title="逐日流水账" variant="ledger" close={() => setViewLedger(false)}>
+            <ReaderLedger state={file.state} />
+          </Dialog>
+        )}
+      </main>
+    );
+  }
 
   if (!file) {
     return (
@@ -263,14 +335,12 @@ export function App() {
             </p>
             {controls}
           </>
-        ) : initialized ? (
+        ) : (
           <>
             <h2>开始经营</h2>
             <p>快速开局体验园区，或使用老师指定的 Seed 和对手开始实验。</p>
             {controls}
           </>
-        ) : (
-          <p>正在读取园区…</p>
         )}
       </main>
     );
@@ -280,9 +350,15 @@ export function App() {
     <Game
       key={session}
       file={file}
+      isCurrentWriter={access.writer.isCurrent}
       update={(next) => {
         setFile(next);
-        persist(next);
+        try {
+          access.writer.storage.save(next);
+          setIssue('');
+        } catch (err) {
+          setIssue('自动存档失败 · ' + message(err) + '。可在办公桌导出当前进度。');
+        }
       }}
       issue={issue}
       controls={controls}
@@ -310,12 +386,14 @@ const modalVariants: Record<
 
 function Game({
   file,
+  isCurrentWriter,
   update,
   issue,
   controls,
   loading,
 }: {
   file: SaveFileV2;
+  isCurrentWriter: () => boolean;
   update: (f: SaveFileV2) => void;
   issue: string;
   controls: React.ReactNode;
@@ -452,6 +530,7 @@ function Game({
 
   const act: Act = useCallback(
     (input) => {
+      if (!isCurrentWriter()) return false;
       const action = { ...input, actionId: file.seed + '-' + (state.version + 1) };
       const result = dispatchAction(state, action);
       if (!result.ok) {
@@ -480,7 +559,7 @@ function Game({
       }
       return true;
     },
-    [file, state, update, sim, clearPicks],
+    [file, state, isCurrentWriter, update, sim, clearPicks],
   );
 
   const openStation = useCallback(
@@ -903,6 +982,9 @@ function Game({
             </div>
           )}
           <div className="hud-row-actions">
+            <button type="button" onClick={() => openDesk(3)} title="本页持有写入权，点击管理存档">
+              本页经营
+            </button>
             <button type="button" onClick={() => openDesk(0)}>
               账簿
             </button>
